@@ -90,6 +90,30 @@ def is_supported_platform(url: str) -> bool:
     return "tiktok.com" in u or "instagram.com" in u
 
 
+def is_profile_link(url: str) -> bool:
+    """
+    True for a TikTok or Instagram PROFILE link (tiktok.com/@username,
+    instagram.com/username) rather than a link to one specific video or
+    post. Nov 2026 fix (Gerry's test report, item 4) — these used to fall
+    through to fetch_metadata/yt-dlp against a page with no single video
+    on it and fail with a confusing generic error. Only called on URLs
+    that already passed is_supported_platform, and only AFTER
+    resolve_canonical_url has already turned any TikTok short share link
+    (vm.tiktok.com/..., tiktok.com/t/...) into its real /video/... form —
+    so a short link is never mistaken for a profile link here.
+
+    This is backend defense-in-depth: index.html's startMagicBox() does
+    the same check client-side (isProfileLink()) so the common case never
+    even reaches the network, but a direct API call bypasses that.
+    """
+    u = url.lower()
+    if "tiktok.com" in u:
+        return not re.search(r"/(?:video|photo)/\d+", u)
+    if "instagram.com" in u:
+        return not any(seg in u for seg in ("/reel/", "/reels/", "/p/", "/tv/"))
+    return False
+
+
 # ── Metadata fetch (no download) ─────────────────────────────────────────────
 
 def fetch_metadata(url: str) -> dict:
@@ -350,10 +374,21 @@ def fetch_instagram_post(url: str) -> dict:
 
     video_url = post.get("videoUrl", "")
     if not video_url:
+        # Nov 2026 fix (Gerry's test report): this used to be a hard
+        # failure — "reels" mode has no video for a photo-carousel
+        # ("Sidecar") post, which previously surfaced as a 422 with a
+        # confusing message and no real support, exactly the gap TikTok's
+        # slideshow path (is_slideshow/fetch_slideshow_post) already
+        # closed for TikTok. _fetch_instagram_carousel makes one extra,
+        # carousel-specific Apify call (only reached here, so a normal
+        # working Reel never pays for it) to check for real carousel
+        # images before giving up.
+        carousel = _fetch_instagram_carousel(url)
+        if carousel:
+            return carousel
         raise RuntimeError(
-            "This Instagram post has no video attached — is it a photo "
-            "carousel rather than a Reel? Photo-only Instagram posts "
-            "aren't supported yet."
+            "This Instagram post has no video or images Apify could read "
+            "— it may be private, deleted, or an unsupported post type."
         )
 
     caption = (post.get("caption") or "").strip()
@@ -379,7 +414,111 @@ def fetch_instagram_post(url: str) -> dict:
         "video_url": video_url,
         "uploader": post.get("ownerUsername", ""),
         "comments": comments,
+        "is_carousel": False,
     }
+
+
+def _fetch_instagram_carousel(url: str) -> dict | None:
+    """
+    Second-chance Apify call for an Instagram photo-carousel ("Sidecar")
+    post — only reached from fetch_instagram_post when its first,
+    "reels"-mode call found no video, so a normal working Reel link never
+    makes this extra call. Uses resultsType "posts" instead of "reels":
+    confirmed from apify/instagram-scraper's own published output
+    examples that a carousel post comes back with type="Sidecar",
+    productType="carousel_container", and a carouselImages: [...] list of
+    direct image URLs — "reels" mode is filtered to video content and
+    won't surface these fields at all.
+
+    Returns None (never raises) on anything short of a confirmed,
+    non-empty carousel — fetch_instagram_post turns that into its own
+    clean RuntimeError so the caller has one failure path to handle,
+    not two.
+    """
+    endpoint = f"https://api.apify.com/v2/acts/{APIFY_INSTAGRAM_ACTOR}/run-sync-get-dataset-items"
+    payload = {
+        "directUrls": [url],
+        "resultsType": "posts",
+        "resultsLimit": 1,
+        "addParentData": False,
+    }
+    try:
+        resp = requests.post(
+            endpoint, params={"token": APIFY_API_TOKEN}, json=payload, timeout=60,
+        )
+        resp.raise_for_status()
+        items = resp.json()
+    except requests.RequestException as e:
+        print(f"[Instagram] Carousel lookup failed for '{url}': {e}")
+        return None
+
+    if not items:
+        return None
+    post = items[0]
+
+    image_urls = post.get("carouselImages") or []
+    if post.get("type") != "Sidecar" or not image_urls:
+        return None
+
+    caption = (post.get("caption") or "").strip()
+    comments = []
+    for c in (post.get("latestComments") or []):
+        text = (c.get("text") or "").strip()
+        if not text:
+            continue
+        comments.append({
+            "text": text,
+            "username": c.get("ownerUsername", ""),
+            "likes": c.get("likesCount", 0) or 0,
+            "reply_count": c.get("repliesCount") or 0,
+            "avatar_url": c.get("ownerProfilePicUrl", ""),
+            "created_at": c.get("timestamp", ""),
+        })
+    comments.sort(key=lambda c: c["likes"], reverse=True)
+
+    print(f"[Instagram] '{url}' is a carousel post — {len(image_urls)} images")
+    return {
+        "title": caption[:200],
+        "description": caption,
+        "uploader": post.get("ownerUsername", ""),
+        "comments": comments,
+        "is_carousel": True,
+        "image_urls": image_urls,
+    }
+
+
+def download_instagram_carousel_images(image_urls: list[str], output_dir: str) -> list[str]:
+    """
+    Downloads an Instagram carousel post's images (from
+    _fetch_instagram_carousel's image_urls) — these are direct Instagram
+    CDN (scontent...) URLs, which need the same Referer header
+    download_instagram_video already uses for Instagram's single-video
+    CDN links, unlike TikTok's slideshow images (download_slideshow_images),
+    which are Apify-storage-proxied and need no such header. A failed
+    individual image is skipped (not fatal) — the route still works with
+    however many images did download, same tolerance as
+    download_slideshow_images.
+    """
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; GetWayBot/1.0)",
+        "Referer": "https://www.instagram.com/",
+    }
+    image_paths: list[str] = []
+    for i, img_url in enumerate(image_urls):
+        try:
+            resp = requests.get(img_url, headers=headers, timeout=20)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            print(f"[Instagram Carousel] Skipping image {i} — download failed: {e}")
+            continue
+        out_path = os.path.join(output_dir, f"ig_slide_{i:02d}.jpg")
+        with open(out_path, "wb") as f:
+            f.write(resp.content)
+        image_paths.append(out_path)
+
+    if not image_paths:
+        raise RuntimeError("Carousel images were found but none could be downloaded.")
+    return image_paths
 
 
 def download_instagram_video(video_url: str, output_dir: str) -> str:

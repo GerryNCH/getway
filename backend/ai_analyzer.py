@@ -172,8 +172,8 @@ def _getyourguide_affiliate_url(search_query: str) -> str:
 def _attach_booking_urls(data: dict) -> dict:
     """
     Fills in `booking_url` (Booking.com, GetYourGuide, or Maps) and
-    `expedia_url` (hotels only) for every hotel/food/activity stop, in
-    place, before the JSON is turned into an Itinerary:
+    `expedia_url` (hotels only) for every hotel/food stop, in place,
+    before the JSON is turned into an Itinerary:
       - hotel    → Booking.com search wrapped in the CJ affiliate link,
         PLUS an Expedia affiliate search as a second option. Uses the
         exact stop name when the AI confirmed it (`is_specific_name`),
@@ -181,10 +181,24 @@ def _attach_booking_urls(data: dict) -> dict:
         frontend already applies for its own "unconfirmed hotel" fallback.
       - food     → Google Maps search (name + city) as a stand-in until
         TheFork affiliate is live.
-      - activity/sight → GetYourGuide search wrapped in Gerry's affiliate
-        params — sights (museums, landmarks) often need advance tickets
-        too, not just tour-style activities.
     Any other category is left untouched.
+
+    activity/sight stops used to get a GetYourGuide `booking_url` here too
+    (via _getyourguide_affiliate_url, the `/s/?q=...` search-results
+    format) — REMOVED 2026-11-30 (Correction 2 investigation): confirmed
+    LIVE that GYG's `/s/?q=` endpoint ignores the query entirely and
+    always shows the same generic results (Sydney) no matter what's
+    searched for — exactly the bug Phase A item 1 exists to fix. Leaving
+    booking_url unset for these stops is deliberate, not an oversight:
+    index.html's renderAiStopCard does
+    `stop.booking_url || gygFallbackUrl`, and a non-empty (but broken)
+    booking_url here would always win over the correct, working link
+    (the hand-verified GYG_LOCATIONS city map, or — for a city outside
+    that map — the live auto-resolve fallback via GYG's own official
+    widget search, both client-side in index.html). See also
+    /admin/refresh-activity-booking-links in main.py, retired for the
+    same reason — do not resurrect either without first confirming GYG
+    has actually fixed `/s/?q=` upstream.
     """
     destination = data.get("destination", "")
     # Nov 2026 (task 14): a plain first-comma split breaks the same way
@@ -219,19 +233,8 @@ def _attach_booking_urls(data: dict) -> dict:
             elif category == "food":
                 query = f"{name} {city}".strip()
                 stop["booking_url"] = _google_maps_search_url(query)
-            elif category in ("activity", "sight"):
-                # Nov 2026 (task 14): used to fall back to a generic
-                # "{city} tours activities" search whenever is_specific
-                # was False — throwing away the one thing that made the
-                # search useful. Unlike a hotel's made-up name (which
-                # could search for a property that doesn't exist),
-                # `name` for a non-specific activity/sight IS a real
-                # descriptive phrase the AI wrote from what it saw (e.g.
-                # "Snorkelling with sea turtles, Oahu") — exactly the
-                # kind of text GetYourGuide's own fuzzy search is built
-                # to match against, so it's used here either way.
-                query = f"{name} {city}".strip()
-                stop["booking_url"] = _getyourguide_affiliate_url(query)
+            # activity/sight: booking_url deliberately left unset — see
+            # this function's docstring (Correction 2, 2026-11-30).
 
     return data
 
@@ -976,6 +979,66 @@ _BANNED_PHENOMENON_RE = re.compile(
     re.I,
 )
 
+# v13 (Nov 2026, Gerry's Phase A bug report, item 6): confirmed-wrong
+# "weather"/"crowds" claims that got past every v11/v12 filter above
+# because those only police NAMED phenomena/events, never whether a plain
+# weather/crowds sentence is actually true for that destination and
+# month. Two confirmed live in a real cached generation: Kyoto in April
+# (the month of peak cherry-blossom tourism — the single most crowded
+# time of year there) labelled "fewer tourists", and Uganda in April
+# (the heart of East Africa's "long rains" wet season) labelled a dry
+# season.
+#
+# This is necessarily a small, curated, non-exhaustive table — there is
+# no general-purpose way to code-verify an arbitrary seasonal claim about
+# an arbitrary world destination, so rather than leave the gap entirely
+# open (as v12 did) this starts with the two confirmed-wrong patterns and
+# is meant to grow the same way _BANNED_PHENOMENON_RE did (append a new
+# entry whenever a fresh audit finds another specific wrong claim), while
+# the prompt change alongside it (see FACTUAL ACCURACY — SEASONS section
+# below) is the first line of defence for everything this table doesn't
+# yet cover.
+_SEASONAL_CONTRADICTION_RULES = [
+    {
+        "note": "Japan's cherry-blossom season (roughly late March through "
+                 "April, varying by city/year) is its single busiest tourist "
+                 "period, not a quiet one.",
+        "destination_re": re.compile(r"\b(kyoto|tokyo|osaka|japan|nara|hiroshima|kanazawa)\b", re.I),
+        "months": {3, 4},
+        "claim_re": re.compile(
+            r"fewer tourists|fewer crowds|less crowd\w*|smaller crowds|"
+            r"quiet(er)?|off[- ]season|low season|without the crowds|"
+            r"avoid(ing)? (the )?crowds|less touristy",
+            re.I,
+        ),
+    },
+    {
+        "note": "East Africa's 'long rains' (roughly March through May) is "
+                 "its wettest stretch of the year, not a dry season.",
+        "destination_re": re.compile(r"\b(uganda|kenya|rwanda|tanzania)\b", re.I),
+        "months": {3, 4, 5},
+        "claim_re": re.compile(
+            r"dry season|dry and sunny|sunny and dry|clear skies|"
+            r"least rain\w*|minimal rain\w*|low rainfall|little rain\w*",
+            re.I,
+        ),
+    },
+]
+
+
+def _violates_seasonal_facts(destination: str, month_idx: int, reason_detail: str) -> bool:
+    """True if reason_detail makes a weather/crowds claim already known to
+    be factually backwards for this destination and month — see
+    _SEASONAL_CONTRADICTION_RULES's comment."""
+    for rule in _SEASONAL_CONTRADICTION_RULES:
+        if (
+            month_idx in rule["months"]
+            and rule["destination_re"].search(destination)
+            and rule["claim_re"].search(reason_detail)
+        ):
+            return True
+    return False
+
 _REGION_CALENDAR_SYSTEM_TEMPLATE = """You are building a year-long "best places to visit this month" calendar for {region} ONLY, for GetWay, a travel app's homepage section.
 
 For EACH of the 12 months (January through December), propose 6-8 real, well-known, genuinely popular tourist destinations (a country, region, or specific city) IN {region} — places with an actual, established tourism industry and real traveler demand, NEVER an event's own name, NEVER a generic phrase. A downstream step in CODE (not something you write, and not something you need to get right by following instructions alone) re-validates every one of these against Google Places and the EVENTS TABLE below and drops whatever doesn't check out, keeping only ~3-4 per month — so propose the full 6-8 even for less-obvious picks; a short list here just means fewer survive validation, never more.
@@ -988,6 +1051,7 @@ ABSOLUTE RULES for reason_detail, every reason_type, no exceptions — a CODE-le
 1. Never name, hint at, or hedge toward any festival/holiday/carnival/celebration other than through a valid event_id as described above. Phrases like "festival season" or "local celebrations" with no valid event_id are OUT — use weather/crowds/prices instead.
 2. Never mention ANY natural phenomenon, in any phrasing — no bloom/blossom/wildflowers, no autumn foliage/fall colors/leaves turning, no wildlife migration/calving/nesting/spawning, no aurora/northern lights, no whale season, nothing in this category, for any destination, ever. Use weather/crowds/prices instead.
 3. The destination itself must always be a real, independently-bookable place — e.g. "Kyoto, Japan", never "Gion Matsuri (Kyoto, Japan)"; "Munich, Germany", never "Oktoberfest". If you can't name the place without naming the event, pick a different destination.
+4. FACTUAL ACCURACY — SEASONS: a "weather" or "crowds" claim must be true for THAT destination in THAT exact month, not a generic travel-brochure guess. Before writing one, actually think through that place's real climate and tourism calendar for that month. Two confirmed real mistakes to never repeat: do NOT call Japan (Kyoto, Tokyo, Osaka, etc.) in March/April "quieter" or "fewer tourists" — that window is cherry-blossom season, its single most crowded time of year; do NOT call Uganda/Kenya/Rwanda/Tanzania in March-May a "dry season" — that is East Africa's "long rains" wet season. If you are not genuinely confident a weather/crowds claim is accurate for that specific place and month, use "prices" instead, or pick a different, safer month for that destination.
 
 EVENTS TABLE — id | name | valid month(s) | where (usable ONLY as described above; never write the name/location text into reason_detail yourself):
 {events_table}
@@ -1189,6 +1253,15 @@ def generate_month_calendar() -> tuple[dict[str, list[dict]], float]:
                     # field matches, since v10 proved the model will still
                     # describe these without using an obvious keyword.
                     if _BANNED_PHENOMENON_RE.search(reason_detail) or _BANNED_PHENOMENON_RE.search(destination):
+                        continue
+
+                    # v13 code-level filter (see _SEASONAL_CONTRADICTION_RULES's
+                    # comment): reject a weather/crowds claim already known
+                    # to be factually backwards for this destination+month,
+                    # regardless of what the prompt's new FACTUAL ACCURACY —
+                    # SEASONS rule says — v11/v12 already proved a prompt
+                    # instruction alone doesn't reliably hold.
+                    if reason_type in ("weather", "crowds") and _violates_seasonal_facts(destination, midx, reason_detail):
                         continue
 
                     if reason_type == "event":

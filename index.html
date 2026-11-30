@@ -642,16 +642,21 @@
       Try another video
     </button>
   </div>
-  <!-- A genuine unexpected failure (server unreachable, timeout, bad
-       response) — the one case where something actually broke. Never
-       shows the server's own technical error text, just this one calm
-       sentence + a retry. -->
+  <!-- Two different failure shapes share this panel (Nov 2026, item 4):
+       a genuine unexpected failure (server unreachable, timeout, 5xx) —
+       the generic sentence below, no technical text, since a retry might
+       actually help — vs. a backend 4xx that comes with its OWN specific,
+       human-readable reason (private/deleted post, unsupported carousel,
+       etc.), shown in magicbox-error-detail instead, because "try again
+       in a minute" is actively misleading when retrying won't change
+       anything. magicBoxShowError() toggles which one is visible. -->
   <div id="magicbox-error" class="hidden mx-5 md:mx-0 px-6 md:px-10 py-10 glass-card rounded-[28px]">
     <div class="text-center mb-8">
       <div class="w-16 h-16 bg-[#F1EEFF] rounded-full flex items-center justify-center mx-auto mb-6">
         <i data-lucide="refresh-cw" class="w-7 h-7 text-[#8B5CF6]"></i>
       </div>
-      <div class="text-[13px] text-gray-500 leading-relaxed px-2">We couldn't build this trip right now. Please try again in a minute.</div>
+      <div id="magicbox-error-detail" class="hidden text-[13px] text-gray-700 leading-relaxed px-2 font-medium"></div>
+      <div id="magicbox-error-generic" class="text-[13px] text-gray-500 leading-relaxed px-2">We couldn't build this trip right now. Please try again in a minute.</div>
     </div>
     <button onclick="magicBoxRetry()" class="btn-interactive w-full h-[46px] bg-[#8B5CF6] text-white text-sm font-medium rounded-2xl">
       Try again
@@ -1512,10 +1517,10 @@
           </div>
           <div class="text-sm font-medium mb-1">Rent a car in ${escapeHtml(city)}</div>
           <div class="text-xs text-gray-500 mb-3">${escapeHtml(note || 'This trip is easiest to explore by car.')}</div>
-          <div class="grid grid-cols-3 gap-2">
+          <div class="grid ${gygHref ? 'grid-cols-3' : 'grid-cols-2'} gap-2">
             <a href="${bookingHref}" onclick="trackAffiliateClick('${videoId}', 'booking')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1 bg-gray-50 text-gray-700 text-[11px] font-medium rounded-xl"><span>Booking</span></a>
             <a href="${expediaHref}" onclick="trackAffiliateClick('${videoId}', 'expedia')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1 bg-gray-50 text-gray-700 text-[11px] font-medium rounded-xl"><span>Expedia</span></a>
-            <a href="${gygHref}" onclick="trackAffiliateClick('${videoId}', 'getyourguide')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1 bg-gray-50 text-gray-700 text-[11px] font-medium rounded-xl"><span>GetYourGuide</span></a>
+            ${gygHref ? `<a href="${gygHref}" onclick="trackAffiliateClick('${videoId}', 'getyourguide')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1 bg-gray-50 text-gray-700 text-[11px] font-medium rounded-xl"><span>GetYourGuide</span></a>` : `<span class="gyg-pending" style="display:none" data-gyg-kind="banner" data-gyg-city="${escapeHtml(_gygCityKey(city))}" data-gyg-video="${escapeHtml(videoId)}"></span>`}
           </div>
         </div>
       </div>`;
@@ -2416,6 +2421,178 @@
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'item';
   }
+  // ── GetYourGuide location mapping (Nov 2026 fix) ─────────────────────────
+  // GetYourGuide has NO working free-text location search: neither
+  // /s/?q=<city> nor /s/?q=<city>&partner_id=... filters by location at
+  // all — both were confirmed live to return the same generic "Sydney"
+  // results regardless of the query string (reproduced for several
+  // different cities before concluding this, not assumed from one test).
+  // The only format that actually opens a city/region's own page is
+  // https://www.getyourguide.com/{slug}-l{locationId}/ — and the numeric
+  // locationId isn't derivable from the name (confirmed against GYG's own
+  // public Partner API spec, which has a tour search endpoint but no
+  // location-search-by-name endpoint), so it has to be looked up by hand
+  // per destination via GYG's own site search and kept here.
+  // Every entry below was opened live and confirmed to show that city's
+  // own tours, not Sydney's, before being added — this covers every
+  // destination with a currently-published or pending GetWay route, plus
+  // the three test cities from the Nov 2026 independent test (Porto,
+  // Rome, Seville). A destination not in this map falls back to no
+  // GetYourGuide button at all (see gygLocationUrl / its callers below)
+  // rather than ever showing another city's results — same "hide a
+  // broken feature rather than ship it visibly broken" rule as elsewhere
+  // on this page. Add new entries here as new routes get approved.
+  const GYG_LOCATIONS = {
+    'rome': 'rome-l33',
+    'seville': 'seville-l48',
+    'porto': 'porto-l151',
+    'amsterdam': 'amsterdam-l36',
+    'barcelona': 'barcelona-l45',
+    'bari': 'bari-l721',
+    'puglia': 'bari-l721', // region fallback — GYG has no single "Puglia" page, Bari is its hub
+    'budapest': 'budapest-l29',
+    'dubai': 'dubai-l173',
+    'edinburgh': 'edinburgh-l44',
+    'kotor': 'kotor-l32202',
+    'montenegro': 'kotor-l32202', // country fallback — Kotor is the touristic hub
+    'mallorca': 'mallorca-l47',
+    'malta': 'malta-l90',
+    'mexico city': 'mexico-city-l194',
+    'cancun': 'cancun-l150',
+    'milos': 'plaka-milos-l166015',
+    'malaga': 'malaga-l402',
+    'paris': 'paris-l16',
+    'santorini': 'santorini-l753',
+    'tokyo': 'tokyo-l193',
+    'vienna': 'vienna-l7',
+    'bali': 'bali-l347',
+    'oahu': 'honolulu-l261',
+    'honolulu': 'honolulu-l261',
+    'hawaii': 'honolulu-l261',
+    'cortina dampezzo': 'cortina-d-ampezzo-l2208',
+    // ── Correction 2 expansion (2026-11-30) — every entry below was
+    // resolved via GetYourGuide's own official public widget endpoint
+    // (widget.getyourguide.com, our real partner_id, free-text q=
+    // search — same mechanism third-party sites are documented to embed,
+    // not a private API) and individually validated (the resolved city
+    // slug must plausibly match the query — this search has the same
+    // "falls back to something popular when unsure" behavior as the
+    // broken /s/?q= page, e.g. nonsense text once returned Auschwitz/
+    // Krakow tours, and "Petra" and "Amman" each other's neighbor-city
+    // results) so nothing here was guessed. ~45 attempted cities had no
+    // confident match (Hong Kong, Maldives, Tel Aviv, Phuket, Bruges,
+    // Washington DC, Melbourne alone w/o "Australia", Kauai, among
+    // others) and were deliberately left out — same "hide rather than
+    // show the wrong city" rule as above; they'll fall through to the
+    // live auto-resolve endpoint (resolveGygLocationLive, below) instead.
+    'venice': 'venice-l35', 'florence': 'florence-l32', 'naples': 'naples-l162',
+    'madrid': 'madrid-l46', 'granada': 'granada-l207', 'valencia': 'valencia-l49',
+    'ibiza': 'ibiza-l276', 'nice': 'nice-l314', 'lyon': 'lyon-l295',
+    'brussels': 'brussels-l8', 'berlin': 'berlin-l17', 'munich': 'munich-l26',
+    'hamburg': 'hamburg-l23', 'prague': 'prague-l10', 'krakow': 'krakow-l40',
+    'warsaw': 'warsaw-l41', 'athens': 'athens-l91', 'dubrovnik': 'dubrovnik-l513',
+    'ljubljana': 'ljubljana-l318', 'zurich': 'zurich-l55', 'copenhagen': 'copenhagen-l12',
+    'stockholm': 'stockholm-l50', 'oslo': 'oslo-l38', 'helsinki': 'helsinki-l13',
+    'reykjavik': 'reykjavik-l30', 'london': 'london-l57', 'dublin': 'dublin-l31',
+    'istanbul': 'istanbul-l56', 'bodrum': 'bodrum-l846', 'antalya': 'antalya-l172',
+    'taormina': 'taormina-l1518', 'cagliari': 'cagliari-l820', 'milan': 'milan-l139',
+    'split': 'split-l268', 'salzburg': 'salzburg-l4',
+    'new york city': 'new-york-city-l59', 'new york': 'new-york-city-l59',
+    'los angeles': 'los-angeles-l179', 'san francisco': 'san-francisco-l61',
+    'las vegas': 'las-vegas-l58', 'miami': 'miami-l176', 'orlando': 'orlando-l191',
+    'chicago': 'chicago-l225', 'boston': 'boston-l260', 'seattle': 'seattle-l198',
+    'new orleans': 'new-orleans-l370', 'playa del carmen': 'playa-del-carmen-l308',
+    'oaxaca': 'oaxaca-de-juarez-l681', 'puerto vallarta': 'puerto-vallarta-l265',
+    'rio de janeiro': 'rio-de-janeiro-l9', 'sao paulo': 'sao-paulo-l384',
+    'buenos aires': 'buenos-aires-l1', 'lima': 'lima-l39', 'cusco': 'cusco-l359',
+    'bogota': 'bogota-l361', 'cartagena': 'cartagena-l362', 'toronto': 'toronto-l177',
+    'vancouver': 'vancouver-l189', 'montreal': 'montreal-l195', 'maui': 'maui-l657',
+    'kyoto': 'kyoto-l96826', 'osaka': 'osaka-l1204', 'ubud': 'ubud-l32246',
+    'bangkok': 'bangkok-l169', 'chiang mai': 'chiang-mai-l271', 'singapore': 'singapore-l170',
+    'kuala lumpur': 'kuala-lumpur-l171', 'hanoi': 'hanoi-l205',
+    'ho chi minh city': 'ho-chi-minh-city-l272', 'siem reap': 'siem-reap-l274',
+    'seoul': 'seoul-l197', 'shanghai': 'shanghai-l178', 'beijing': 'beijing-l186',
+    'taipei': 'taipei-city-l190', 'manila': 'manila-l235', 'boracay': 'boracay-l499',
+    'jerusalem': 'jerusalem-l97', 'delhi': 'new-delhi-l231', 'mumbai': 'mumbai-l201',
+    'jaipur': 'jaipur-l1149', 'goa': 'goa-l825', 'colombo sri lanka': 'colombo-l112',
+    'colombo': 'colombo-l112', 'cairo': 'cairo-l92', 'luxor': 'luxor-l109',
+    'casablanca': 'casablanca-l244', 'marrakech': 'marrakesh-l208', 'marrakesh': 'marrakesh-l208',
+    'cape town': 'cape-town-l103', 'nairobi': 'nairobi-l267', 'zanzibar': 'zanzibar-city-l872',
+    'kampala': 'kampala-l908', 'uganda': 'kampala-l908', // country fallback, same pattern as montenegro above
+    'victoria falls': 'victoria-falls-town-l127068', 'sydney': 'sydney-l200',
+    'melbourne': 'melbourne-l202', 'auckland': 'auckland-l822', 'queenstown': 'queenstown-l498',
+    'abu dhabi': 'abu-dhabi-l494', 'doha': 'doha-l1885',
+    'big island hawaii': 'island-of-hawaii-l661', 'big island': 'island-of-hawaii-l661',
+  };
+  // Live auto-resolve fallback (Correction 2, 2026-11-30): for a city NOT
+  // in the static GYG_LOCATIONS map above, ask our own backend to resolve
+  // it on the fly via GetYourGuide's official widget search (same method,
+  // server-side so it isn't blocked by cross-origin restrictions in the
+  // browser — confirmed live that a direct `fetch()` to widget.
+  // getyourguide.com from this page's own origin fails with a CORS error,
+  // since that endpoint is meant to be loaded in an <iframe>, not read via
+  // fetch). The backend validates the match the same way and caches the
+  // result (found or not) so repeat lookups for the same city are instant
+  // after the first one. Returns a Promise<string|null>.
+  const _gygLiveResolveCache = {};
+  async function resolveGygLocationLive(cityRaw) {
+    const key = _gygCityKey(cityRaw);
+    if (!key) return null;
+    if (key in _gygLiveResolveCache) return _gygLiveResolveCache[key];
+    try {
+      const resp = await fetch(`${BACKEND_URL}/resolve/gyg-location?city=${encodeURIComponent(key)}`);
+      if (!resp.ok) { _gygLiveResolveCache[key] = null; return null; }
+      const data = await resp.json();
+      _gygLiveResolveCache[key] = data.url || null;
+      return _gygLiveResolveCache[key];
+    } catch (e) {
+      // Network hiccup — don't cache a failure, worth retrying next time.
+      return null;
+    }
+  }
+  // Scans the rendered page for GetYourGuide button placeholders left
+  // behind by renderAiStopCard/buildCarRentalBannerHtml for cities that
+  // weren't in the static map, resolves each unique one via the backend
+  // (in parallel), and swaps in a real button wherever a confident match
+  // comes back — leaves the placeholder hidden (i.e. no visible change)
+  // for anything that doesn't resolve. Fire-and-forget: never awaited by
+  // the synchronous render path, so known/mapped cities are never slowed
+  // down by this.
+  async function enhanceGygButtonsLive() {
+    const placeholders = Array.from(document.querySelectorAll('.gyg-pending[data-gyg-city]'));
+    if (!placeholders.length) return;
+    const uniqueCities = [...new Set(placeholders.map(el => el.dataset.gygCity))];
+    const resolved = await Promise.all(uniqueCities.map(async city => [city, await resolveGygLocationLive(city)]));
+    const urlByCity = Object.fromEntries(resolved);
+    for (const el of placeholders) {
+      const url = urlByCity[el.dataset.gygCity];
+      if (!url) continue; // stays hidden — same as "not in the map" today
+      if (el.dataset.gygKind === 'banner') {
+        el.outerHTML = `<a href="${url}" onclick="trackAffiliateClick('${el.dataset.gygVideo || ''}', 'getyourguide')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1 bg-gray-50 text-gray-700 text-[11px] font-medium rounded-xl"><span>GetYourGuide</span></a>`;
+        const grid = el.closest('.grid');
+        if (grid) { grid.classList.remove('grid-cols-2'); grid.classList.add('grid-cols-3'); }
+      } else {
+        el.outerHTML = `<div class="mt-2.5 flex items-center gap-2 flex-wrap"><a href="${url}" onclick="trackAffiliateClick('${el.dataset.gygVideo || ''}', 'getyourguide')" target="_blank" rel="noopener sponsored" class="btn-interactive inline-flex items-center gap-1.5 h-[36px] px-4 bg-[#8B5CF6] text-white text-xs font-medium rounded-lg"><i data-lucide="ticket" class="w-3.5 h-3.5"></i>${el.dataset.gygLabel || 'Book via GetYourGuide'}</a>${el.dataset.gygPrice ? `<span class="text-[11px] text-gray-500">~${el.dataset.gygPrice}</span>` : ''}</div>`;
+      }
+    }
+    if (window.lucide) lucide.createIcons();
+  }
+  // Normalizes a destination/city string into a GYG_LOCATIONS lookup key:
+  // strips accents (Málaga -> malaga, Cancún -> cancun) so the map only
+  // needs plain-ASCII keys, then strips punctuation (apostrophes, etc.)
+  // and collapses whitespace.
+  function _gygCityKey(str) {
+    return (str || '')
+      .normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  function gygLocationUrl(cityRaw) {
+    const slug = GYG_LOCATIONS[_gygCityKey(cityRaw)];
+    return slug ? `https://www.getyourguide.com/${slug}/?partner_id=UC97KXN&utm_medium=online_publisher` : null;
+  }
   // Required by Unsplash's API guidelines whenever a photo they returned
   // is displayed: credit the photographer by name, linked to their
   // profile, plus a link to Unsplash itself.
@@ -3052,7 +3229,11 @@
     return `https://expedia.com/affiliate?${params.toString()}`;
   }
   function gygCarRentalUrl(city) {
-    return `https://www.getyourguide.com/s/?q=${encodeURIComponent(city + ' car rental')}&partner_id=UC97KXN&utm_medium=online_publisher`;
+    // GYG has no location-specific "car rental" search either (same
+    // broken /s/?q= format as the per-stop button below) — reuse the
+    // verified city page instead; buildCarRentalBannerHtml drops this
+    // button entirely when the city isn't in GYG_LOCATIONS.
+    return gygLocationUrl(city);
   }
   // ── New affiliate partners (Phase 3) — flights, travel insurance,
   // airport transfers, visas ───────────────────────────────────────────
@@ -3110,11 +3291,85 @@
   // needs airport codes, which a free-text destination string can't
   // reliably provide — linking there with a mismatched/empty code would be
   // worse than just sending people to Kiwi's own search homepage.
-  // Real tracking link (2026-09-11) — Kiwi.com has no "show full link"
-  // option, only this ready-made pre-tracked short link, so it's used
-  // directly rather than wrapped with withAffiliateMarker like the others.
+  // Real tracking link (2026-09-11): 'https://kiwi.tpx.lu/QP43qonE' —
+  // SUPERSEDED 2026-11-30 (Phase A item 5): confirmed live this is
+  // Gerry's Travelpayouts short link with BOTH origin and destination
+  // hard-baked as the literal placeholder "--" — it always opens Kiwi's
+  // search with nothing filled in, regardless of which route it's shown
+  // on, exactly Gerry's "destination always shows '--'" bug report.
+  // Appending query params to it does nothing (confirmed live) since the
+  // "--" is baked into the short link's own stored destination, not
+  // read from the URL that opens it.
+  //
+  // Fix: use Kiwi's own real search-results URL —
+  // https://www.kiwi.com/en/search/results/-/{city-slug}-{country-slug}/
+  // anytime/anytime/ — which DOES open with the right destination
+  // filled in (confirmed live: .../rome-italy/... opens with "Rome" in
+  // the "To" field). This format is dangerous to guess, though: a wrong
+  // slug does NOT error, it silently redirects to a totally unrelated
+  // fallback route (confirmed live: a bad slug once landed on "Bulgaria
+  // – France" results) — so, same as the GetYourGuide map above, every
+  // entry below was individually opened and confirmed to show the right
+  // city before being added, and an unmapped city hides the Kiwi.com
+  // button entirely rather than ever risking that silent-wrong-city
+  // redirect. Gerry's accepted trade-off for this one link (2026-11-29):
+  // this drops Travelpayouts affiliate tracking for Kiwi.com specifically
+  // until a real per-click tracking format is set up — right destination
+  // with no commission beats commission on a link that never worked.
+  const KIWI_LOCATIONS = {
+    'rome': 'rome-italy', 'seville': 'seville-spain', 'porto': 'porto-portugal',
+    'amsterdam': 'amsterdam-netherlands', 'barcelona': 'barcelona-spain', 'bari': 'bari-italy',
+    'puglia': 'bari-italy', 'budapest': 'budapest-hungary', 'dubai': 'dubai-united-arab-emirates',
+    'edinburgh': 'edinburgh-united-kingdom', 'kotor': 'kotor-montenegro', 'montenegro': 'kotor-montenegro',
+    'mallorca': 'palma-spain', 'malta': 'malta-malta',
+    'mexico city': 'mexico-city-mexico', 'cancun': 'cancun-mexico',
+    'milos': 'plaka-greece', 'malaga': 'malaga-spain', 'paris': 'paris-france',
+    'santorini': 'santorini-greece', 'tokyo': 'tokyo-japan', 'vienna': 'vienna-austria',
+    'bali': 'denpasar-indonesia',
+    'oahu': 'honolulu-hawaii-united-states', 'honolulu': 'honolulu-hawaii-united-states',
+    'hawaii': 'honolulu-hawaii-united-states', 'maui': 'kahului-hawaii-united-states',
+    'big island hawaii': 'hilo-hawaii-united-states', 'big island': 'hilo-hawaii-united-states',
+    'cortina dampezzo': 'cortina-d-ampezzo-italy',
+    'venice': 'venice-italy', 'florence': 'florence-italy', 'naples': 'naples-italy',
+    'madrid': 'madrid-spain', 'granada': 'granada-spain', 'valencia': 'valencia-spain',
+    'ibiza': 'ibiza-spain', 'nice': 'nice-france', 'lyon': 'lyon-france',
+    'brussels': 'city-of-brussels-belgium', 'berlin': 'berlin-germany',
+    'munich': 'munich-germany', 'hamburg': 'hamburg-germany',
+    'prague': 'prague-czechia', 'krakow': 'krakow-poland', 'warsaw': 'warsaw-poland',
+    'athens': 'athens-greece', 'dubrovnik': 'dubrovnik-croatia', 'ljubljana': 'ljubljana-slovenia',
+    'zurich': 'zurich-switzerland', 'copenhagen': 'copenhagen-denmark', 'stockholm': 'stockholm-sweden',
+    'oslo': 'oslo-norway', 'helsinki': 'helsinki-finland', 'reykjavik': 'reykjavik-iceland',
+    'london': 'london-united-kingdom', 'dublin': 'dublin-ireland', 'istanbul': 'istanbul-turkey',
+    'milan': 'milan-italy', 'split': 'split-croatia', 'salzburg': 'salzburg-austria',
+    'new york city': 'new-york-city-new-york-united-states', 'new york': 'new-york-city-new-york-united-states',
+    'los angeles': 'los-angeles-california-united-states',
+    'san francisco': 'san-francisco-california-united-states',
+    'las vegas': 'las-vegas-nevada-united-states', 'miami': 'miami-florida-united-states',
+    'orlando': 'orlando-florida-united-states', 'chicago': 'chicago-illinois-united-states',
+    'boston': 'boston-massachusetts-united-states', 'seattle': 'seattle-washington-united-states',
+    'new orleans': 'new-orleans-louisiana-united-states',
+    'rio de janeiro': 'rio-de-janeiro-state-of-rio-de-janeiro-brazil',
+    'sao paulo': 'sao-paulo-state-of-sao-paulo-brazil',
+    'buenos aires': 'buenos-aires-buenos-aires-argentina',
+    'lima': 'lima-peru', 'cusco': 'cusco-peru', 'bogota': 'bogota-colombia',
+    'cartagena': 'cartagena-colombia',
+    'toronto': 'toronto-ontario-canada', 'vancouver': 'vancouver-british-columbia-canada',
+    'montreal': 'montreal-quebec-canada',
+    'kyoto': 'kyoto-japan', 'osaka': 'osaka-japan', 'bangkok': 'bangkok-thailand',
+    'chiang mai': 'chiang-mai-thailand', 'singapore': 'singapore-singapore',
+    'kuala lumpur': 'kuala-lumpur-malaysia', 'hanoi': 'hanoi-vietnam', 'seoul': 'seoul-south-korea',
+    'hong kong': 'hong-kong-hong-kong-1', 'shanghai': 'shanghai-china', 'beijing': 'beijing-china',
+    'taipei': 'taipei-taiwan', 'manila': 'manila-philippines', 'jerusalem': 'jerusalem-israel',
+    'delhi': 'delhi-india', 'mumbai': 'mumbai-india', 'jaipur': 'jaipur-india',
+    'goa': 'goa-india', 'cairo': 'cairo-egypt', 'cape town': 'cape-town-south-africa',
+    'marrakech': 'marrakesh-morocco', 'marrakesh': 'marrakesh-morocco',
+    'sydney': 'sydney-new-south-wales-australia', 'melbourne': 'melbourne-victoria-australia',
+    'auckland': 'auckland-new-zealand', 'queenstown': 'queenstown-new-zealand',
+    'abu dhabi': 'abu-dhabi-united-arab-emirates', 'doha': 'doha-qatar',
+  };
   function kiwiFlightsUrl(destination) {
-    return 'https://kiwi.tpx.lu/QP43qonE';
+    const slug = KIWI_LOCATIONS[_gygCityKey(destination)];
+    return slug ? `https://www.kiwi.com/en/search/results/-/${slug}/anytime/anytime/` : null;
   }
   // Travel insurance — neither needs a destination in the URL itself.
   function safetyWingUrl() {
@@ -3213,14 +3468,14 @@
         <div class="flex-1 min-w-0">
           <div class="text-sm md:text-base font-semibold text-white mb-0.5">Find flights to ${escapeHtml(city)}</div>
           <div class="text-xs text-white/75 mb-3 md:mb-0">Compare fares before you book — opens in a new tab</div>
-          <div class="grid grid-cols-2 gap-2.5 md:hidden">
+          <div class="grid ${kiwiHref ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5 md:hidden">
             <a href="${skyscannerHref}" onclick="trackAffiliateClick('${videoId}', 'skyscanner')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1.5 bg-white text-[#6D28D9] text-[11px] font-semibold rounded-xl"><span>Skyscanner</span></a>
-            <a href="${kiwiHref}" onclick="trackAffiliateClick('${videoId}', 'kiwi')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1.5 bg-white text-[#6D28D9] text-[11px] font-semibold rounded-xl"><span>Kiwi.com</span></a>
+            ${kiwiHref ? `<a href="${kiwiHref}" onclick="trackAffiliateClick('${videoId}', 'kiwi')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] flex items-center justify-center gap-1.5 bg-white text-[#6D28D9] text-[11px] font-semibold rounded-xl"><span>Kiwi.com</span></a>` : ''}
           </div>
         </div>
-        <div class="hidden md:grid grid-cols-2 gap-2.5 flex-shrink-0">
+        <div class="hidden md:grid ${kiwiHref ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5 flex-shrink-0">
           <a href="${skyscannerHref}" onclick="trackAffiliateClick('${videoId}', 'skyscanner')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] px-4 flex items-center justify-center gap-1.5 bg-white text-[#6D28D9] text-xs font-semibold rounded-xl"><span>Skyscanner</span></a>
-          <a href="${kiwiHref}" onclick="trackAffiliateClick('${videoId}', 'kiwi')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] px-4 flex items-center justify-center gap-1.5 bg-white text-[#6D28D9] text-xs font-semibold rounded-xl"><span>Kiwi.com</span></a>
+          ${kiwiHref ? `<a href="${kiwiHref}" onclick="trackAffiliateClick('${videoId}', 'kiwi')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive h-[40px] px-4 flex items-center justify-center gap-1.5 bg-white text-[#6D28D9] text-xs font-semibold rounded-xl"><span>Kiwi.com</span></a>` : ''}
         </div>
       </div>`;
   }
@@ -3547,8 +3802,12 @@
     // GetYourGuide fallback: routes generated before this feature existed
     // have no stop.booking_url for activity stops — built client-side here
     // so those already-published routes get a working button too, with no
-    // need to regenerate them.
-    const gygFallbackUrl = `https://www.getyourguide.com/s/?q=${encodeURIComponent(mapsQuery)}&partner_id=UC97KXN&utm_medium=online_publisher`;
+    // need to regenerate them. Uses the verified GYG_LOCATIONS map (see
+    // gygLocationUrl above) — the old `/s/?q=${mapsQuery}` format never
+    // actually filtered by location at all (confirmed live: it always
+    // showed Sydney's own tours, for every city tried), so it's gone
+    // entirely rather than kept as a worse fallback.
+    const gygFallbackUrl = gygLocationUrl(cityForSearch);
     const isHotel = stop.category === 'hotel';
     if (isHotel) {
       // Prefer the AI's own is_specific_name flag — it's far more reliable
@@ -3736,7 +3995,24 @@
              is effectively "always show the button for an activity",
              same as before this fix, with the escape hatch for the rare
              activity that DOES resolve to a genuinely free place. */ ''}
-        ${((stop.category === 'activity' && !stop.is_free) || (stop.category === 'sight' && stop.is_likely_paid)) ? `<div class="mt-2.5 flex items-center gap-2 flex-wrap"><a href="${stop.booking_url || gygFallbackUrl}" onclick="trackAffiliateClick('${videoId}', 'getyourguide')" target="_blank" rel="noopener sponsored" class="btn-interactive inline-flex items-center gap-1.5 h-[36px] px-4 bg-[#8B5CF6] text-white text-xs font-medium rounded-lg"><i data-lucide="ticket" class="w-3.5 h-3.5"></i>${stop.category === 'sight' ? 'Get tickets via GetYourGuide' : 'Book via GetYourGuide'}</a>${stop.estimated_price ? `<span class="text-[11px] text-gray-500">~${escapeHtml(stop.estimated_price)}</span>` : ''}</div>` : ''}
+        ${/* gygUrl is null when stop.booking_url is unset AND the stop's city
+             isn't in GYG_LOCATIONS — in that case (Correction 2, 2026-11-30)
+             a hidden placeholder is rendered instead of nothing, so
+             enhanceGygButtonsLive() can try the live backend auto-resolve
+             after the page renders and swap in a real button if it finds a
+             confident match; if it doesn't, the placeholder just stays
+             hidden — same end result as before (see gygLocationUrl /
+             resolveGygLocationLive above). */ ''}
+        ${(() => {
+          const gygUrl = stop.booking_url || gygFallbackUrl;
+          const showButton = (stop.category === 'activity' && !stop.is_free) || (stop.category === 'sight' && stop.is_likely_paid);
+          if (!showButton) return '';
+          const label = stop.category === 'sight' ? 'Get tickets via GetYourGuide' : 'Book via GetYourGuide';
+          if (!gygUrl) {
+            return `<span class="gyg-pending" style="display:none" data-gyg-city="${escapeHtml(_gygCityKey(cityForSearch))}" data-gyg-video="${escapeHtml(videoId)}" data-gyg-label="${escapeHtml(label)}" data-gyg-price="${stop.estimated_price ? escapeHtml(stop.estimated_price) : ''}"></span>`;
+          }
+          return `<div class="mt-2.5 flex items-center gap-2 flex-wrap"><a href="${gygUrl}" onclick="trackAffiliateClick('${videoId}', 'getyourguide')" target="_blank" rel="noopener sponsored" class="btn-interactive inline-flex items-center gap-1.5 h-[36px] px-4 bg-[#8B5CF6] text-white text-xs font-medium rounded-lg"><i data-lucide="ticket" class="w-3.5 h-3.5"></i>${label}</a>${stop.estimated_price ? `<span class="text-[11px] text-gray-500">~${escapeHtml(stop.estimated_price)}</span>` : ''}</div>`;
+        })()}
       </div>
     </div>`;
   }
@@ -4363,6 +4639,12 @@
     renderCrossRecommendations(itinerary, videoId);
     if (typeof lucide !== 'undefined') { lucide.createIcons(); }
     if (typeof AOS !== 'undefined') { AOS.refreshHard(); }
+    // Fire-and-forget (Correction 2, 2026-11-30) — never awaited, so a
+    // slow/failed backend lookup can never delay the route that just
+    // rendered above. Swaps in real GetYourGuide buttons wherever a city
+    // outside the static GYG_LOCATIONS map resolves live; see
+    // enhanceGygButtonsLive above.
+    enhanceGygButtonsLive().catch(() => {});
   }
   // "If you liked this, you'll love X" — similarity is shared category
   // tags first (2 points each), a matching budget tier as a secondary
@@ -4692,7 +4974,7 @@
   // unrelated to the specific link being processed, just something light
   // to read for the ~30s the AI needs.
   const COUNTRY_FACTS = [
-    "Did you know? Japan has over 6,800 islands, but only around 430 are inhabited.",
+    "Did you know? A 2023 digital recount found Japan actually has 14,125 islands — more than double the old 1987 count — though only about 260 are inhabited.",
     "Did you know? Iceland has no mosquitoes — one of the only places on Earth without them.",
     "Did you know? France is the most visited country in the world, welcoming over 100 million tourists a year.",
     "Did you know? In Switzerland, it's said to be illegal to own just one guinea pig — they're social animals and get lonely.",
@@ -4708,7 +4990,7 @@
     "Did you know? Vatican City is the smallest country in the world, at just 0.44 square kilometers.",
     "Did you know? Canada has more lakes than the rest of the world combined.",
     "Did you know? Australia has more than 10,000 beaches — you could visit a new one every day for almost 30 years.",
-    "Did you know? Norway's coastline, fjords included, stretches over 25,000 kilometers.",
+    "Did you know? Norway's mainland coastline stretches almost 29,000 kilometers with its fjords — and over 100,000 kilometers once its islands are counted too.",
     "Did you know? South Korea has some of the fastest average internet speeds in the world.",
     "Did you know? Portugal's borders have barely changed since the 13th century, making it one of Europe's oldest.",
     "Did you know? Singapore is one of only three sovereign city-states in the world, alongside Monaco and Vatican City.",
@@ -4719,7 +5001,7 @@
     "Did you know? Mexico City is sinking by up to 50 centimeters a year in some areas — it was built on an old lakebed.",
     "Did you know? Chile stretches over 4,300 kilometers from north to south, but averages only about 180 kilometers wide.",
     "Did you know? Morocco was one of the first countries to recognize the United States as an independent nation, in 1777.",
-    "Did you know? Turkey is the only country in the world that spans two continents, Europe and Asia.",
+    "Did you know? Istanbul is the only city in the world that straddles two continents, split by the Bosphorus strait between Europe and Asia.",
     "Did you know? South Africa has three capital cities — Pretoria, Cape Town, and Bloemfontein.",
     "Did you know? The UK, Japan, Australia, and about a third of the world's countries drive on the left-hand side of the road.",
   ];
@@ -4833,11 +5115,55 @@
     magicBoxShowPanel('magicbox-form');
     magicBoxClearFieldError();
   }
+  // Shows the error panel in one of two shapes (Nov 2026, item 4): pass a
+  // specific, human-readable `detail` string (from a 4xx backend response
+  // that explained exactly why — private/deleted post, unsupported
+  // carousel, etc.) to show THAT instead of the generic "try again in a
+  // minute" copy, which is misleading when retrying can't fix it. Pass
+  // nothing/empty for a genuine unexpected failure (network error, 5xx) —
+  // the one case where a retry might actually help.
+  function magicBoxShowError(detail) {
+    magicBoxShowPanel('magicbox-error');
+    const detailEl = document.getElementById('magicbox-error-detail');
+    const genericEl = document.getElementById('magicbox-error-generic');
+    if (detail) {
+      if (detailEl) { detailEl.textContent = detail; detailEl.classList.remove('hidden'); }
+      if (genericEl) genericEl.classList.add('hidden');
+    } else {
+      if (detailEl) { detailEl.classList.add('hidden'); detailEl.textContent = ''; }
+      if (genericEl) genericEl.classList.remove('hidden');
+    }
+  }
+  // Client-side profile-link rejection (Gerry's item 4a): a link to a
+  // TikTok/Instagram PROFILE rather than one specific video/post used to
+  // reach the backend, fall through to yt-dlp, and fail with a confusing
+  // generic error. Caught here instantly, with no network round-trip.
+  // TikTok short share links (vm.tiktok.com/..., tiktok.com/t/...) are
+  // deliberately let through — they redirect to a real video but don't
+  // contain /video/ themselves; the backend resolves and checks those
+  // after following the redirect. Mirrored server-side in extractor.py's
+  // is_profile_link() as defense-in-depth for any link reaching the API
+  // directly (a saved bookmark, a direct curl, etc.).
+  function isProfileLink(url) {
+    const u = url.toLowerCase();
+    if (u.includes('tiktok.com')) {
+      if (u.includes('vm.tiktok.com') || u.includes('tiktok.com/t/')) return false;
+      return !/\/(video|photo)\/\d+/.test(u);
+    }
+    if (u.includes('instagram.com')) {
+      return !/\/(reel|reels|p|tv)\//.test(u);
+    }
+    return false;
+  }
   async function startMagicBox() {
     const url = document.getElementById('tiktok-url').value.trim();
     magicBoxClearFieldError();
     if (!url) {
       magicBoxShowFieldError('Paste a TikTok or Instagram link first');
+      return;
+    }
+    if (isProfileLink(url)) {
+      magicBoxShowFieldError('Paste a link to a video, not a profile');
       return;
     }
     magicBoxShowPanel('magicbox-loading');
@@ -4856,8 +5182,10 @@
       clearInterval(interval);
       clearInterval(globeInterval);
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || 'Server error');
+        const err = await res.json().catch(() => ({}));
+        const thrown = new Error(err.detail || 'Server error');
+        thrown.status = res.status;
+        throw thrown;
       }
       const data = await res.json();
       // Reset AI route filters to "All"
@@ -4893,11 +5221,25 @@
         // big error panel.
         magicBoxShowPanel('magicbox-form');
         magicBoxShowFieldError('We support TikTok and Instagram videos');
+      } else if (msg.includes('Paste a link to a video, not a profile')) {
+        // Backend-side catch of the same profile-link case the client
+        // check above normally already stops (reached here only via a
+        // direct API call, or an edge case the client regex missed).
+        magicBoxShowPanel('magicbox-form');
+        magicBoxShowFieldError('Paste a link to a video, not a profile');
+      } else if (err && err.status >= 400 && err.status < 500 && msg) {
+        // Item 4 (Nov 2026): a 4xx here always comes from an
+        // HTTPException we raise deliberately with a specific, already
+        // human-readable reason (private/deleted post, an Instagram
+        // carousel Apify couldn't read, etc.) — show THAT reason instead
+        // of implying a retry might help when it won't.
+        magicBoxShowError(msg);
       } else {
-        // A genuine unexpected failure (server unreachable, timeout,
-        // malformed response) — the one case that really is an error.
-        // Never show the server's own technical message here.
-        magicBoxShowPanel('magicbox-error');
+        // A genuine unexpected failure (server unreachable, timeout, 5xx,
+        // malformed response) — no specific reason to give; a retry might
+        // actually help here, so this is the one case that keeps the
+        // generic "try again" copy.
+        magicBoxShowError('');
       }
     }
   }

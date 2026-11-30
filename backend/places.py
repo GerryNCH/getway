@@ -17,6 +17,7 @@ below for which call sites use which tier and why. Unsplash: 50 req/hour
 on the free Demo tier — plenty for this use case.
 """
 
+import math
 import os
 import re
 import time
@@ -25,7 +26,7 @@ import requests
 
 import database
 from models import UnsplashAttribution
-from ai_analyzer import _booking_affiliate_url, _expedia_affiliate_url, _hotel_checkin_checkout
+from ai_analyzer import _booking_affiliate_url, _expedia_affiliate_url, _hotel_checkin_checkout, _GYG_PARTNER_ID
 
 PLACES_API_KEY = os.getenv("GOOGLE_PLACES_API_KEY", "")
 UNSPLASH_ACCESS_KEY = os.getenv("UNSPLASH_ACCESS_KEY", "")
@@ -657,6 +658,17 @@ def resolve_destination_country(destination: str) -> dict:
     this app's routes.
     """
     place = resolve_destination_place(destination)
+    return _country_from_place(place)
+
+
+def _country_from_place(place: dict | None) -> dict:
+    """
+    Body of resolve_destination_country, split out so a caller that
+    already has the `place` dict (enrich_itinerary_with_photos — it also
+    needs the same place's lat/lng as a stop-matching anchor, see
+    _pick_closest_match) can get the country from it without a second,
+    duplicate Places API call for the same destination.
+    """
     if not place:
         return {"name": "", "code": ""}
     for comp in place.get("addressComponents") or []:
@@ -702,6 +714,94 @@ def destination_search_city(destination: str) -> str:
     if is_multi_leg and "," in d:
         return d.rsplit(",", 1)[-1].strip()
     return re.split(r"\s*(?:,|&|\band\b)\s*", d, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+
+
+def _haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """
+    Great-circle distance between two (lat, lng) points, in km. Local copy
+    of trip_builder._haversine_km — not imported from there to avoid a
+    places.py <-> trip_builder.py circular import (trip_builder already
+    imports from places).
+    """
+    lat1, lng1 = math.radians(a[0]), math.radians(a[1])
+    lat2, lng2 = math.radians(b[0]), math.radians(b[1])
+    dlat, dlng = lat2 - lat1, lng2 - lng1
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
+    return 2 * 6371 * math.asin(math.sqrt(h))
+
+
+# Nov 2026 (Gerry's "т.7 follow-up" bug report): a stop search like
+# "Giolitti, Rome" or "Bordalo II, Porto" can match several real places
+# sharing the same (or a near-identical chain) name — e.g. a second
+# Giolitti branch out near Termini station, far from the famous one near
+# the Pantheon that the video actually showed; Bordalo II's street-art
+# rabbit sculpture is in Vila Nova de Gaia, but a same-named result can
+# resolve to central Porto instead. Without any geographic check, the
+# code just took Google's own top-ranked name match — which ranks by
+# text relevance/popularity, NOT by which branch is actually in this
+# destination. This constant is the "reject a match that's too far"
+# half of Gerry's own fix suggestion — see _pick_closest_match below for
+# the "prefer the closest of several candidates" half.
+_MAX_STOP_DISTANCE_FROM_ANCHOR_KM = 60.0
+
+
+def _cluster_center(locations: list[tuple[float, float] | None]) -> tuple[float, float] | None:
+    """
+    Centroid (mean lat, mean lng) of a set of already-resolved points,
+    skipping any None entries; None if nothing usable was given. Local
+    duplicate of trip_builder.cluster_center — not imported from there,
+    same reason as _haversine_km above (trip_builder already imports from
+    places, so the reverse import would be circular).
+
+    Used to build each DAY's own proximity anchor (see
+    enrich_itinerary_with_photos/backfill_stop_facts's per-day
+    re-anchoring pass) instead of one single whole-itinerary anchor —
+    Gerry's Nov 2026 fix for multi-city routes (Hawaii's Oahu + Maui;
+    Mexico City → Cancún): a single destination-level anchor sits
+    somewhere between two real sub-destinations, which can be closer to
+    the WRONG city's same-named place than a same-day stop's own
+    neighbors would be.
+    """
+    valid = [loc for loc in locations if loc is not None]
+    if not valid:
+        return None
+    lat = sum(p[0] for p in valid) / len(valid)
+    lng = sum(p[1] for p in valid) / len(valid)
+    return (lat, lng)
+
+
+def _pick_closest_match(candidates: list[dict], query_core: str, anchor: tuple[float, float] | None) -> dict | None:
+    """
+    Given Places results already filtered to plausible name matches,
+    returns the one to use. With no anchor (destination-level lat/lng
+    unavailable), keeps the old behavior: Google's own top-ranked match.
+    With an anchor, prefers whichever candidate is geographically closest
+    to it — this alone fixes the "wrong branch" bug, since the real,
+    video-shown branch is virtually always the closer one. A candidate
+    beyond _MAX_STOP_DISTANCE_FROM_ANCHOR_KM is only used when nothing
+    closer exists at all (a genuinely far-flung stop on a real multi-town
+    regional route must still get a result, not silently none) — logged
+    either way so a true "too far, something's wrong" case is visible in
+    Railway logs rather than silently accepted.
+    """
+    if not candidates:
+        return None
+    if anchor is None:
+        return candidates[0]
+    scored = []
+    for place in candidates:
+        loc = _location_from_place(place)
+        dist = _haversine_km(anchor, loc) if loc else None
+        scored.append((dist, place))
+    with_distance = [(d, p) for d, p in scored if d is not None]
+    if not with_distance:
+        return candidates[0]  # none of the matches had usable coordinates at all
+    with_distance.sort(key=lambda dp: dp[0])
+    best_dist, best_place = with_distance[0]
+    if best_dist > _MAX_STOP_DISTANCE_FROM_ANCHOR_KM:
+        name = best_place.get("displayName", {}).get("text", "")
+        print(f"[Places] '{query_core}' best match '{name}' is {best_dist:.0f}km from the destination anchor — no closer candidate, using it anyway")
+    return best_place
 
 
 def _location_from_place(place: dict) -> tuple[float, float] | None:
@@ -1032,7 +1132,7 @@ def _strip_parenthetical(name: str) -> str:
     return re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
 
 
-def _get_place_photo_location_and_facts(query: str, max_width: int = 800) -> tuple[str, tuple[float, float] | None, dict]:
+def _get_place_photo_location_and_facts(query: str, max_width: int = 800, anchor: tuple[float, float] | None = None) -> tuple[str, tuple[float, float] | None, dict]:
     """
     Same name-matching logic as _get_place_photo_url, but also returns the
     matched place's (lat, lng) — used to populate Stop.lat/Stop.lng for the
@@ -1043,6 +1143,15 @@ def _get_place_photo_location_and_facts(query: str, max_width: int = 800) -> tup
     facts) when a confident name match has coordinates/facts but no usable
     photo — a stop can still get a map pin and real facts without a photo.
 
+    `anchor` (Nov 2026 fix), when given, is the destination's own (lat,
+    lng) — see enrich_itinerary_with_photos/backfill_stop_facts, which
+    resolve it once per itinerary via resolve_destination_place. Used to
+    pick the closest of several same-named Places matches rather than
+    whichever one Google's text relevance ranked first — see
+    _pick_closest_match's docstring for the real-world bug this fixes.
+    Safe to omit (defaults to the old no-location-check behavior) for any
+    call site that doesn't have a destination-level anchor handy.
+
     Fallback (Nov 2026 — Zócalo, Mexico City): when the stop's name has a
     parenthetical annotation like "Zócalo (Plaza de la Constitución)" and
     the full form finds no confident match, retries ONCE with the
@@ -1050,7 +1159,7 @@ def _get_place_photo_location_and_facts(query: str, max_width: int = 800) -> tup
     combined form even though the bare name alone matches cleanly — this
     costs one extra Places call, only ever on an otherwise-failed lookup.
     """
-    result = _get_place_photo_location_and_facts_core(query, max_width)
+    result = _get_place_photo_location_and_facts_core(query, max_width, anchor)
     _photo_url, location, facts = result
     if location is not None or any(facts.values()):
         return result  # already got a usable match — no need to retry
@@ -1065,33 +1174,80 @@ def _get_place_photo_location_and_facts(query: str, max_width: int = 800) -> tup
 
     retry_query = f"{stripped_core},{rest}" if rest else stripped_core
     print(f"[Places] No match for '{query}' — retrying without parenthetical as '{retry_query}'")
-    return _get_place_photo_location_and_facts_core(retry_query, max_width)
+    return _get_place_photo_location_and_facts_core(retry_query, max_width, anchor)
 
 
-def _get_place_photo_location_and_facts_core(query: str, max_width: int = 800) -> tuple[str, tuple[float, float] | None, dict]:
-    """Original single-attempt body of _get_place_photo_location_and_facts — see that function's docstring."""
-    places = _search_places(query, max_results=3)
+def _search_candidates_for_query(query: str) -> tuple[list[dict], str]:
+    """
+    Front half of _get_place_photo_location_and_facts_core: runs the
+    Places Text Search for `query` and returns its name-matching
+    candidates (Google's own relevance order, NOT yet narrowed to one)
+    plus query_core (the name portion before the first comma).
+
+    Split out (Nov 2026, per-day anchoring fix) so a caller that needs to
+    pick a final match against MORE THAN ONE possible anchor — see
+    enrich_itinerary_with_photos/backfill_stop_facts's per-day
+    re-anchoring pass — can do so by calling _resolve_candidates twice on
+    this SAME list, without paying for a second Places call just to
+    re-rank results it already has.
+    """
+    # max_results raised 3 -> 5 (Nov 2026 wrong-branch fix): one Places
+    # Text Search call either way (cost is per-request, not per-result),
+    # but a same-named "wrong branch" place is sometimes ranked #4-#5 by
+    # Google's own text relevance — _pick_closest_match can only prefer
+    # the geographically-closer candidate if it's actually in this list.
+    places = _search_places(query, max_results=5)
+    query_core = query.split(",")[0]  # drop the appended city for the name comparison
     if not places:
         print(f"[Places] No places found for '{query}'")
+        return [], query_core
+    name_matches = [p for p in places if _names_plausibly_match(query_core, p.get("displayName", {}).get("text", ""))]
+    return name_matches, query_core
+
+
+def _resolve_candidates(candidates: list[dict], query_core: str, anchor: tuple[float, float] | None, max_width: int = 800) -> tuple[str, tuple[float, float] | None, dict]:
+    """
+    Back half of _get_place_photo_location_and_facts_core: picks the best
+    of `candidates` for `anchor` (see _pick_closest_match) — among several
+    same-named candidates, prefers the one closest to the anchor instead
+    of blindly taking Google's own top-ranked match, which was the root
+    cause of real stops resolving to the wrong branch (Giolitti near
+    Termini instead of the Pantheon one; Bordalo II's rabbit in central
+    Porto instead of Vila Nova de Gaia) — then extracts (photo_url,
+    location, facts) from the winner.
+
+    Pure and side-effect-free (beyond logging), so it's cheap to call
+    twice against two different anchors on the same candidate list — see
+    _search_candidates_for_query's docstring.
+    """
+    place = _pick_closest_match(candidates, query_core, anchor)
+    if not place:
         return "", None, _empty_facts()
+    location = _location_from_place(place)
+    facts = _facts_from_place(place, stop_name=query_core)
+    photos = place.get("photos", [])
+    if not photos:
+        return "", location, facts
+    photo_candidates = photos[:5]
+    landscape = [p for p in photo_candidates if p.get("widthPx", 0) > p.get("heightPx", 0)]
+    best = max(landscape or photo_candidates, key=lambda p: p.get("widthPx", 0))
+    return _build_photo_url(best.get("name", ""), max_width), location, facts
 
-    query_core = query.split(",")[0]  # drop the appended city for the name comparison
-    for place in places:
-        name = place.get("displayName", {}).get("text", "")
-        if not _names_plausibly_match(query_core, name):
-            continue
-        location = _location_from_place(place)
-        facts = _facts_from_place(place, stop_name=query_core)
-        photos = place.get("photos", [])
-        if not photos:
-            return "", location, facts
-        candidates = photos[:5]
-        landscape = [p for p in candidates if p.get("widthPx", 0) > p.get("heightPx", 0)]
-        best = max(landscape or candidates, key=lambda p: p.get("widthPx", 0))
-        return _build_photo_url(best.get("name", ""), max_width), location, facts
 
-    print(f"[Places] No confident name match for '{query}' — skipping photo rather than risk a wrong one")
-    return "", None, _empty_facts()
+def _get_place_photo_location_and_facts_core(query: str, max_width: int = 800, anchor: tuple[float, float] | None = None) -> tuple[str, tuple[float, float] | None, dict]:
+    """
+    Original single-attempt body of _get_place_photo_location_and_facts —
+    see that function's docstring. Now built from the two split-out
+    halves above (_search_candidates_for_query + _resolve_candidates);
+    external behavior is unchanged.
+    """
+    candidates, query_core = _search_candidates_for_query(query)
+    if not candidates:
+        return "", None, _empty_facts()  # already logged inside _search_candidates_for_query
+    photo_url, location, facts = _resolve_candidates(candidates, query_core, anchor, max_width)
+    if location is None and not any(facts.values()):
+        print(f"[Places] No confident name match for '{query}' — skipping photo rather than risk a wrong one")
+    return photo_url, location, facts
 
 
 def _get_place_photo_and_location(query: str, max_width: int = 800) -> tuple[str, tuple[float, float] | None]:
@@ -1463,11 +1619,20 @@ def enrich_itinerary_with_photos(itinerary) -> None:
     # fallback below only kicks in when it didn't.
     city = destination_search_city(itinerary.destination)
 
-    # Task 13 (visa-by-country): one Places lookup for the WHOLE
-    # itinerary (not per stop) — see resolve_destination_country.
-    country = resolve_destination_country(itinerary.destination)
+    # Task 13 (visa-by-country) + Nov 2026 wrong-branch fix: ONE Places
+    # lookup for the WHOLE itinerary (not per stop) backs both the country
+    # (as before — see _country_from_place) AND a destination-level
+    # anchor point, reused for every stop below so a same-named place in
+    # the wrong part of town/region doesn't get silently picked over the
+    # real one (see _pick_closest_match). Calling resolve_destination_place
+    # directly here, instead of through resolve_destination_country, is
+    # what keeps this to the same single Places call as before — a second
+    # call for the anchor alone would have doubled this function's cost.
+    _dest_place = resolve_destination_place(itinerary.destination)
+    country = _country_from_place(_dest_place)
     itinerary.destination_country = country["name"]
     itinerary.destination_country_code = country["code"]
+    destination_anchor = _location_from_place(_dest_place) if _dest_place else None
 
     used_ids: set[str] = set()  # avoid repeating a photo across stop cards
 
@@ -1475,6 +1640,21 @@ def enrich_itinerary_with_photos(itinerary) -> None:
         return best_fresh_unsplash_photo(query, used_ids)
 
     for day in itinerary.days:
+        # Nov 2026 fix (Gerry's Phase A bug report, item 3): a single
+        # whole-itinerary anchor (destination_anchor above) is too coarse
+        # for a real multi-city route — e.g. Hawaii's Oahu + Maui, or
+        # Mexico City → Cancún — where one day's stops cluster around a
+        # DIFFERENT sub-destination than another day's. Below is a 2-pass
+        # per-day re-anchoring: pass 1 does a provisional Places pick for
+        # each of today's stops against the whole-trip anchor (same as
+        # before) purely to find out roughly where today's OWN stops are;
+        # pass 2 recomputes the pick against TODAY's own cluster center
+        # instead, so a same-day cluster of stops outvotes the whole-trip
+        # anchor when they disagree. No extra Places cost: pass 2 re-ranks
+        # the SAME candidate list pass 1 already fetched (see
+        # _search_candidates_for_query/_resolve_candidates's docstrings),
+        # it never searches again.
+        day_entries = []  # (stop, candidates, query_core, name_query, is_specific)
         for stop in day.stops:
             is_specific = getattr(stop, "is_specific_name", True)
             name_query = stop.name if city.lower() in stop.name.lower() else f"{stop.name}, {city}"
@@ -1540,10 +1720,10 @@ def enrich_itinerary_with_photos(itinerary) -> None:
             # shows the "similar match, not confirmed" disclaimer — this is
             # a real place, just not confirmed as THE place from the clip.
             if stop.category == "hotel" and not is_specific and PLACES_API_KEY:
-                candidates = _search_places(name_query, max_results=1)
-                if candidates:
-                    real_name = candidates[0].get("displayName", {}).get("text", "").strip()
-                    photos = candidates[0].get("photos", [])
+                hotel_candidates = _search_places(name_query, max_results=1)
+                if hotel_candidates:
+                    real_name = hotel_candidates[0].get("displayName", {}).get("text", "").strip()
+                    photos = hotel_candidates[0].get("photos", [])
                     if real_name and photos:
                         print(f"[Places] Upgraded unconfirmed hotel '{stop.name}' → real match '{real_name}'")
                         stop.name = real_name
@@ -1573,7 +1753,50 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                 # the name (e.g. "Nile Corniche, Cairo") — searching
                 # "Nile Corniche, Cairo, Cairo & Luxor" is redundant and
                 # doesn't help Places match the right place.
-                stop.photo_url, location, facts = _get_place_photo_location_and_facts(name_query)  # Places photo — no Unsplash attribution needed
+                candidates, query_core = _search_candidates_for_query(name_query)
+                # Zócalo-parenthetical retry (Nov 2026 — Mexico City): when
+                # the stop's name has a parenthetical annotation like
+                # "Zócalo (Plaza de la Constitución)" and the full form
+                # finds no match at all, retry ONCE with the annotation
+                # stripped — Google's Text Search can fail to resolve the
+                # combined form even though the bare name alone matches
+                # cleanly. Costs one extra Places call, only on an
+                # otherwise-empty result.
+                if not candidates:
+                    q_core_only, _, rest = name_query.partition(",")
+                    if "(" in q_core_only:
+                        stripped_core = _strip_parenthetical(q_core_only)
+                        if stripped_core and stripped_core != q_core_only:
+                            retry_query = f"{stripped_core},{rest}" if rest else stripped_core
+                            print(f"[Places] No match for '{name_query}' — retrying without parenthetical as '{retry_query}'")
+                            candidates, query_core = _search_candidates_for_query(retry_query)
+                day_entries.append((stop, candidates, query_core, name_query, is_specific))
+            else:
+                day_entries.append((stop, [], "", name_query, is_specific))
+
+        # Pass 1 — provisional pick per stop against the whole-trip anchor,
+        # purely to find out where TODAY's stops roughly are.
+        provisional_locations = []
+        for _stop, candidates, query_core, _name_query, _is_specific in day_entries:
+            if candidates:
+                provisional_place = _pick_closest_match(candidates, query_core, destination_anchor)
+                provisional_locations.append(_location_from_place(provisional_place) if provisional_place else None)
+            else:
+                provisional_locations.append(None)
+
+        # Falls back to the whole-trip anchor when today has fewer than 2
+        # resolved stops to cluster (nothing meaningfully "local" to prefer
+        # over the trip-wide anchor yet).
+        day_anchor = _cluster_center(provisional_locations) or destination_anchor
+        if day_anchor != destination_anchor:
+            print(f"[Places] Day {day.day}: using this day's own anchor {day_anchor} instead of the whole-trip anchor")
+
+        # Pass 2 — final pick against TODAY's own anchor, committed to each stop.
+        for stop, candidates, query_core, name_query, is_specific in day_entries:
+            if candidates:
+                stop.photo_url, location, facts = _resolve_candidates(candidates, query_core, day_anchor)  # Places photo — no Unsplash attribution needed
+                if location is None and not any(facts.values()):
+                    print(f"[Places] No confident name match for '{name_query}' — skipping photo rather than risk a wrong one")
                 if location:
                     stop.lat, stop.lng = location
                 # Task 8: facts (place_type/address/area_label/opening
@@ -1694,15 +1917,52 @@ def backfill_stop_facts(itinerary) -> int:
     """
     filled = 0
     city = destination_search_city(itinerary.destination)
+    # Nov 2026 wrong-branch fix (see _pick_closest_match): same one-call
+    # destination anchor pattern as enrich_itinerary_with_photos, so a
+    # refresh through this path also prefers the stop match nearest the
+    # destination instead of Google's top-ranked same-named result.
+    _dest_place = resolve_destination_place(itinerary.destination)
+    destination_anchor = _location_from_place(_dest_place) if _dest_place else None
     for day in itinerary.days:
+        # Nov 2026 fix (Gerry's Phase A bug report, item 3): same 2-pass
+        # per-day re-anchoring as enrich_itinerary_with_photos — see that
+        # function's comment above its own day loop for the full
+        # explanation (Hawaii's Oahu+Maui / Mexico City→Cancún problem).
+        # No extra Places cost: pass 2 re-ranks the same candidate list
+        # pass 1 already fetched.
+        day_entries = []  # (stop, candidates, query_core, name_query)
         for stop in day.stops:
             if stop.category == "activity" and not getattr(stop, "is_specific_name", True):
                 stop.place_type = stop.place_type or "Activity"
                 continue
             name_query = stop.name if city.lower() in stop.name.lower() else f"{stop.name}, {city}"
-            photo_url, location, facts = _get_place_photo_location_and_facts(name_query)
-            if not any(facts.values()):
+            candidates, query_core = _search_candidates_for_query(name_query)
+            if not candidates:
+                q_core_only, _, rest = name_query.partition(",")
+                if "(" in q_core_only:
+                    stripped_core = _strip_parenthetical(q_core_only)
+                    if stripped_core and stripped_core != q_core_only:
+                        retry_query = f"{stripped_core},{rest}" if rest else stripped_core
+                        print(f"[Backfill] No match for '{name_query}' — retrying without parenthetical as '{retry_query}'")
+                        candidates, query_core = _search_candidates_for_query(retry_query)
+            day_entries.append((stop, candidates, query_core, name_query))
+
+        provisional_locations = []
+        for _stop, candidates, query_core, _name_query in day_entries:
+            if candidates:
+                provisional_place = _pick_closest_match(candidates, query_core, destination_anchor)
+                provisional_locations.append(_location_from_place(provisional_place) if provisional_place else None)
+            else:
+                provisional_locations.append(None)
+        day_anchor = _cluster_center(provisional_locations) or destination_anchor
+
+        for stop, candidates, query_core, name_query in day_entries:
+            if not candidates:
                 print(f"[Backfill] No Places match for '{stop.name}' in {city}")
+                continue
+            photo_url, location, facts = _resolve_candidates(candidates, query_core, day_anchor)
+            if not any(facts.values()):
+                print(f"[Backfill] No confident Places match for '{stop.name}' in {city}")
                 continue
             stop.place_type = facts["place_type"]
             stop.address = facts["address"]
@@ -1759,3 +2019,120 @@ def apply_cached_stop_facts(itinerary) -> int:
             stop.is_likely_paid = cached.get("is_likely_paid", False) or False
             filled += 1
     return filled
+
+
+# ── GetYourGuide live location auto-resolve (Correction 2, 2026-11-30) ─────
+# Gerry's ask: for a city outside the hand-verified GYG_LOCATIONS map in
+# index.html, look up its GetYourGuide location automatically through an
+# OFFICIAL partner tool rather than guessing or hand-maintaining every
+# possible city. GYG's own documented public widget (the same embed their
+# WordPress plugin ships, used here with Gerry's real partner_id) takes a
+# free-text `q=` search and, confirmed live, resolves it server-side —
+# the response HTML already contains the destination's canonical
+# getyourguide.com/<slug>-l<id>/ link with no JavaScript needed to read
+# it. That's a different endpoint from the broken `/s/?q=` *search
+# results* page (index.html's gygLocationUrl comment, and
+# ai_analyzer._attach_booking_urls above) — this one is the widget's own
+# server-rendered "destination" link, confirmed to come back correctly
+# for a real city (q=kyoto -> kyoto-l96826) while the broken one always
+# shows Sydney regardless of query.
+#
+# IMPORTANT caveat, also confirmed live: this search has the same kind of
+# fuzzy fallback as the broken one — an unrecognized or ambiguous query
+# still returns SOME popular destination rather than "no results" (e.g.
+# nonsense text once fell back to Krakow; "Petra" and "Amman" each came
+# back with the OTHER one's neighboring city). _gyg_slug_matches_city
+# below is the guard against that: a resolution is only trusted if the
+# slug text plausibly corresponds to the city that was searched for.
+# Anything that fails that check is treated exactly like "not found" —
+# same "hide rather than show the wrong city" rule as the static map.
+#
+# This can't run client-side: confirmed live that a cross-origin
+# `fetch()` to widget.getyourguide.com from gogetway.com's own JS fails
+# with a CORS error (the endpoint is meant to be loaded in an <iframe>,
+# not read via fetch) — so it has to be this backend making the call,
+# via /resolve/gyg-location in main.py, with the result cached in
+# database.gyg_location_cache so the same city is never looked up twice.
+
+import unicodedata
+import urllib.parse
+
+_GYG_WIDGET_URL = "https://widget.getyourguide.com/default/activites.frame"
+
+
+def _gyg_normalize(text: str) -> str:
+    """
+    Lowercase, accent-stripped, punctuation-collapsed-to-hyphens form used
+    for both the free-text city query and the slug comparison below —
+    same normalization shape as index.html's _gygCityKey, kept in sync by
+    hand since this runs server-side in a different language.
+    """
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text)
+    return text.strip("-")
+
+
+def _gyg_slug_matches_city(city_key: str, slug: str) -> bool:
+    """
+    True only if `slug` (e.g. "kyoto-l96826") plausibly resolves the
+    normalized `city_key` (e.g. "mexico-city") that was searched for —
+    guards against the widget's fuzzy fallback returning some unrelated
+    popular destination for a query it didn't recognize (see this
+    section's module comment above for confirmed live examples).
+    """
+    slug_name = re.sub(r"-l\d+$", "", slug or "")
+    if not city_key or not slug_name:
+        return False
+    return city_key in slug_name or slug_name in city_key
+
+
+def resolve_gyg_location(city: str) -> str | None:
+    """
+    Looks up `city` against GYG's official widget search (see module
+    comment above), validates the match, and returns a full
+    getyourguide.com URL with Gerry's partner_id attached — or None if
+    nothing confidently matched. Checks database.gyg_location_cache
+    first and always writes back to it (including a None result, which
+    is itself a cached answer — "already looked up, no match" — not a
+    miss to retry), so the live widget is only ever called once per city.
+    """
+    city_key = _gyg_normalize(city)
+    if not city_key:
+        return None
+
+    found, cached_url = database.get_gyg_location_cache(city_key)
+    if found:
+        return cached_url
+
+    url: str | None = None
+    try:
+        params = {
+            "id": "gw-resolve",
+            "partner_id": _GYG_PARTNER_ID,
+            "widget": "activities",
+            "number_of_items": "1",
+            "locale_code": "en-US",
+            "q": city,
+        }
+        resp = requests.get(_GYG_WIDGET_URL, params=params, timeout=6)
+        if resp.ok:
+            # The widget's server-rendered HTML embeds the destination's
+            # canonical link as a plain <a href>, e.g.
+            # https://getyourguide.com/kyoto-l96826/?partner_id=UC97KXN —
+            # same simple regex approach as everywhere else in this file
+            # that reads a known field out of Google's/third parties'
+            # response bodies, no HTML parser needed for one fixed shape.
+            m = re.search(
+                r'href="https://getyourguide\.com/([a-z0-9-]+-l\d+)/\?partner_id=',
+                resp.text,
+            )
+            if m and _gyg_slug_matches_city(city_key, m.group(1)):
+                url = f"https://getyourguide.com/{m.group(1)}/?partner_id={_GYG_PARTNER_ID}"
+    except requests.RequestException as e:
+        print(f"[GYG resolve] '{city}' request failed: {e} — not caching, worth retrying later")
+        return None  # network hiccup — don't cache a failure as a permanent "not found"
+
+    database.save_gyg_location_cache(city_key, url)
+    return url

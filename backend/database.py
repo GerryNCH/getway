@@ -88,6 +88,19 @@ def init_db() -> None:
                 updated_at         TEXT
             );
 
+            -- Correction 2 (2026-11-30): caches the live GetYourGuide
+            -- location auto-resolve (see places.resolve_gyg_location) so a
+            -- city outside the hand-verified GYG_LOCATIONS map only ever
+            -- hits GYG's widget once. url IS NULL means "looked up, no
+            -- confident match found" — a real, cached answer, not a miss —
+            -- so the row's mere presence (not url's truthiness) is what
+            -- means "already resolved, don't call the widget again".
+            CREATE TABLE IF NOT EXISTS gyg_location_cache (
+                city_key    TEXT PRIMARY KEY,
+                url         TEXT,
+                resolved_at TEXT
+            );
+
             CREATE INDEX IF NOT EXISTS idx_itineraries_destination
                 ON itineraries (destination);
 
@@ -661,6 +674,19 @@ def init_db() -> None:
                 (_CACHE_RESET_MIGRATION_13, datetime.utcnow().isoformat()),
             )
             print(f"[DB] One-time migration: cleared {cleared_13} stale month_destinations_cache row(s) (code-level validation, v11)")
+
+        # NOTE: a v13 migration that would have wiped month_destinations_cache
+        # again (for the Kyoto/April + Uganda/April seasonal-accuracy bug —
+        # see ai_analyzer._SEASONAL_CONTRADICTION_RULES) was written here and
+        # then explicitly reverted per Gerry (2026-11-29): the v11 data is
+        # hand-verified and must stay locked, full stop — no more wipes. The
+        # two known-wrong entries are hand-patched in place instead, same
+        # surgical approach as /admin/patch-v11-month-cache — see
+        # main.py's /admin/patch-v13-seasonal-accuracy. The code-level check
+        # itself (ai_analyzer._violates_seasonal_facts) stays wired into
+        # generate_month_calendar so it still protects any FUTURE
+        # regeneration — it just no longer has a cache-clearing migration
+        # attached to it.
 
         # Migration (Nov 2026, decision 1 follow-up): homepage_visits
         # launched minutes earlier without a date dimension, so "total
@@ -1947,6 +1973,47 @@ def upsert_stop_cache(
                 is_free_param,
                 is_likely_paid_param,
             ),
+        )
+
+
+# ── GetYourGuide live location-resolve cache (Correction 2, 2026-11-30) ────
+# For a city outside the hand-verified GYG_LOCATIONS map in index.html, the
+# backend resolves it live via GYG's own official widget search (see
+# places.resolve_gyg_location) and the result — found or not — is cached
+# here so the same city is never looked up twice. Unlike stop_cache this
+# never expires: a genuinely-found city page isn't going to stop existing,
+# and a genuinely-unfindable one isn't going to start (if GYG adds a page
+# for it later, a direct edit to this table or a cleared row is the way to
+# pick that up, not an automatic expiry).
+
+def get_gyg_location_cache(city_key: str) -> tuple[bool, str | None]:
+    """
+    Returns (found, url). found=False means this city has never been
+    resolved — the caller should call GYG's widget and then save_* the
+    result. found=True + url=None means it WAS already looked up and GYG
+    had no confident match — the caller should skip the live lookup
+    entirely and just report "no GetYourGuide link" again.
+    """
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT url FROM gyg_location_cache WHERE city_key = ?",
+            (city_key,),
+        ).fetchone()
+    if row is None:
+        return False, None
+    return True, row["url"]
+
+
+def save_gyg_location_cache(city_key: str, url: str | None) -> None:
+    """Saves a resolved (or confirmed-not-found, url=None) GYG location lookup."""
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO gyg_location_cache (city_key, url, resolved_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(city_key) DO UPDATE SET
+                   url = excluded.url,
+                   resolved_at = excluded.resolved_at""",
+            (city_key, url, datetime.utcnow().isoformat()),
         )
 
 

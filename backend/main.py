@@ -49,7 +49,8 @@ from extractor import (
     extract_video_id, fetch_metadata, download_video, extract_frames,
     is_slideshow, fetch_slideshow_post, download_slideshow_images,
     fetch_top_comments, is_instagram_url, fetch_instagram_post,
-    download_instagram_video, resolve_canonical_url, is_supported_platform,
+    download_instagram_video, download_instagram_carousel_images,
+    resolve_canonical_url, is_supported_platform, is_profile_link,
 )
 from troll_filter import check_is_travel
 from ai_analyzer import (
@@ -57,6 +58,7 @@ from ai_analyzer import (
     generate_trip_summary, generate_month_calendar, generate_grounded_descriptions,
     _booking_affiliate_url, _expedia_affiliate_url, _hotel_checkin_checkout_for_nights,
     dedupe_landmark_stops, _getyourguide_affiliate_url,
+    _violates_seasonal_facts, _CALENDAR_MONTHS,
 )
 from quality_check import ai_quality_check
 # Module handle alongside the named imports below purely so
@@ -69,7 +71,7 @@ from places import (
     search_hotels_near, _get_destination_gallery_unsplash, search_activities_by_type,
     _ACTIVITY_TYPE_QUERY_TERMS, search_places_freetext, get_car_rental_photo_unsplash,
     backfill_stop_facts, apply_cached_stop_facts, destination_search_city,
-    backfill_destination_country,
+    backfill_destination_country, resolve_gyg_location,
 )
 from trip_builder import (
     is_open as trip_place_is_open, fits_budget, curate_candidates,
@@ -316,18 +318,31 @@ async def _run_generation_pipeline(
             except RuntimeError as e:
                 raise HTTPException(422, f"Slideshow download failed: {e}")
         elif is_instagram_url(url):
-            # Video URL was already resolved above by the same Apify call.
-            try:
-                video_path = download_instagram_video(instagram_data["video_url"], tmp)
-                print(f"[Instagram] Downloaded video → {video_path}")
-            except RuntimeError as e:
-                raise HTTPException(422, f"Instagram video download failed: {e}")
+            if instagram_data.get("is_carousel"):
+                # Photo-carousel ("Sidecar") post, Nov 2026 fix (item 3) —
+                # mirrors the slideshow branch above: no video to download
+                # or extract frames from, the carousel images themselves
+                # ARE the frames.
+                try:
+                    frames = download_instagram_carousel_images(
+                        instagram_data["image_urls"], tmp
+                    )
+                    print(f"[Instagram] Downloaded {len(frames)} carousel images")
+                except RuntimeError as e:
+                    raise HTTPException(422, f"Instagram carousel download failed: {e}")
+            else:
+                # Video URL was already resolved above by the same Apify call.
+                try:
+                    video_path = download_instagram_video(instagram_data["video_url"], tmp)
+                    print(f"[Instagram] Downloaded video → {video_path}")
+                except RuntimeError as e:
+                    raise HTTPException(422, f"Instagram video download failed: {e}")
 
-            try:
-                frames = extract_frames(video_path, tmp, max_frames)
-                print(f"[Frames] Extracted {len(frames)} frames")
-            except RuntimeError as e:
-                raise HTTPException(500, f"Frame extraction failed: {e}")
+                try:
+                    frames = extract_frames(video_path, tmp, max_frames)
+                    print(f"[Frames] Extracted {len(frames)} frames")
+                except RuntimeError as e:
+                    raise HTTPException(500, f"Frame extraction failed: {e}")
         else:
             # Regular video post — download then extract evenly-spaced frames
             try:
@@ -586,6 +601,18 @@ async def extract(req: ExtractRequest, background_tasks: BackgroundTasks):
             422,
             "We support TikTok and Instagram videos right now. "
             "Please paste a link from one of those."
+        )
+
+    # ── Layer 0b: profile-link gate (item 4, Nov 2026) ─────────────────────────
+    # A link to a profile (not one specific video/post) used to fall
+    # through to fetch_metadata/yt-dlp and fail with a confusing generic
+    # error. index.html's client-side isProfileLink() already catches the
+    # common case before this is ever reached — this is defense-in-depth
+    # for a direct API call.
+    if is_profile_link(url):
+        raise HTTPException(
+            422,
+            "Paste a link to a video, not a profile."
         )
 
     # ── Layer 1: stable video ID ──────────────────────────────────────────────
@@ -1627,6 +1654,98 @@ def admin_patch_v11_month_cache():
     return {"status": "patched", "results": results}
 
 
+@app.post("/admin/patch-v13-seasonal-accuracy", dependencies=[Depends(verify_admin_secret)])
+def admin_patch_v13_seasonal_accuracy():
+    """
+    ONE-TIME manual correction (Nov 2026), same surgical pattern as
+    /admin/patch-v11-month-cache above — NOT a regeneration and NOT a
+    cache wipe. Per Gerry (2026-11-29): the hand-verified v11
+    month_destinations_cache data stays locked permanently; a v13
+    migration that would have cleared the whole cache again was written
+    and then explicitly reverted (see database.py's note at that spot).
+    The two confirmed-wrong entries from her Phase A bug report are
+    hand-edited in place instead:
+
+      1. April, "Kyoto, Japan" — "Post-peak season period with fewer
+         tourists than spring holidays" is backwards: April is Kyoto's
+         cherry-blossom season, its single busiest tourist stretch of the
+         year. Edited to a plain, accurate weather framing with no crowd
+         claim and no mention of the blossom itself (site-wide natural-
+         phenomenon rule — see ai_analyzer._BANNED_PHENOMENON_RE).
+      2. April, "Kampala, Uganda" — "Dry season creates optimal
+         conditions..." is backwards: April sits in East Africa's "long
+         rains" wet season. Edited to describe the actual rainy-season
+         trade-off (quieter parks, lower permit demand, muddier trails)
+         instead of a false dry-season claim.
+
+    Also runs ai_analyzer._violates_seasonal_facts (the same v13
+    code-level check added to generate_month_calendar for any FUTURE
+    regeneration) as a READ-ONLY scan across every entry in all 12
+    cached months — reported back, never auto-removed or edited, so
+    Gerry can decide by hand whether each flagged entry is a real error
+    or a false positive. Idempotent: the two edits are matched by exact
+    old text (same as v11's patch endpoint), so a second call is a no-op
+    for them, and the scan has no side effects at all.
+    """
+    results: dict[str, dict] = {}
+
+    def _edit(month: str, name: str, old_reason: str, new_reason: str) -> None:
+        destinations = database.get_month_destinations_cache(month) or []
+        edited = 0
+        for d in destinations:
+            if d.get("name") == name and d.get("reason") == old_reason:
+                d["reason"] = new_reason
+                edited += 1
+        if edited:
+            database.save_month_destinations_cache(month, destinations)
+        results[f"{month}:{name}"] = {"edited": edited, "total": len(destinations)}
+
+    _edit(
+        "April",
+        "Kyoto, Japan",
+        "Post-peak season period with fewer tourists than spring holidays; still pleasant weather.",
+        "Mild spring temperatures make it comfortable to explore Kyoto's temples and gardens on foot before summer humidity sets in.",
+    )
+    _edit(
+        "April",
+        "Kampala, Uganda",
+        "Dry season creates optimal conditions for gorilla trekking and national park safaris.",
+        "The long rains bring lush, green national parks and quieter trails, with lower demand for gorilla trekking permits — though paths can be muddier.",
+    )
+
+    # Read-only scan: every cached entry, every month, checked against the
+    # same seasonal-contradiction rules — reported, never modified.
+    scan_hits = []
+    for month in _CALENDAR_MONTHS:
+        month_idx = _CALENDAR_MONTHS.index(month) + 1
+        for d in (database.get_month_destinations_cache(month) or []):
+            name = d.get("name") or ""
+            reason = d.get("reason") or ""
+            if _violates_seasonal_facts(name, month_idx, reason):
+                scan_hits.append({"month": month, "name": name, "reason": reason})
+
+    return {"status": "patched", "edits": results, "scan_hits": scan_hits, "scan_hit_count": len(scan_hits)}
+
+
+@app.get("/resolve/gyg-location")
+def resolve_gyg_location_endpoint(city: str):
+    """
+    Public, unauthenticated — Correction 2 (2026-11-30). Called from
+    index.html's enhanceGygButtonsLive() only for a city that ISN'T in
+    the static GYG_LOCATIONS map there. Resolves `city` against
+    GetYourGuide's own official widget search (places.
+    resolve_gyg_location — see that function's module comment for the
+    full method and its fuzzy-fallback guard) and returns the city's
+    canonical GYG URL, or null if nothing confidently matched — the
+    frontend just leaves that city's button hidden in that case, same
+    "hide rather than show the wrong city" rule as the static map.
+    Cached in the database after the first lookup for any given city, so
+    this basically never actually calls out to GYG more than once per
+    city across the whole site.
+    """
+    return {"url": resolve_gyg_location(city)}
+
+
 @app.post("/track/view/{video_id}")
 def track_view(video_id: str):
     """
@@ -1989,28 +2108,33 @@ def admin_backfill_coordinates(force: bool = False):
 @app.post("/admin/refresh-activity-booking-links", dependencies=[Depends(verify_admin_secret)])
 def admin_backfill_activity_booking_urls():
     """
-    (Renamed from /admin/backfill-activity-booking-urls — Nov 2026: the
-    original path's CORS preflight was being rejected by something
-    between the browser and Railway that never surfaced a clear cause;
-    every other new admin endpoint added in the same deploy preflighted
-    fine, and simple requests without the X-Admin-Secret header reached
-    this exact route normally, so the route itself was never the
-    problem. Renaming to rule out a path-string-specific block.)
+    RETIRED (2026-11-30) — DO NOT RUN. Disabled below rather than deleted,
+    so this stays documented rather than silently vanishing.
 
-    One-time pass (Nov 2026) rebuilding booking_url for every existing
-    "activity" stop with the CURRENT GetYourGuide query format (stop name
-    + city — see ai_analyzer._attach_booking_urls's activity/sight
-    branch). Routes generated before that fix still carry the old,
-    near-useless generic "{city} tours activities" search for any
-    activity where is_specific_name was False (e.g. "ATV Ride
-    Experience" used to get a bare "Bali tours activities" link instead
-    of "ATV Ride Experience Bali").
-
-    Pure string rebuild — no Google Places calls, so this is free and
-    carries no cost estimate. Idempotent: a stop whose booking_url is
-    already correct is left untouched (compared before writing), so
-    it's safe to re-run after a future query-format change too.
+    This endpoint, and the ai_analyzer._getyourguide_affiliate_url /
+    _attach_booking_urls activity+sight branch it was built to backfill,
+    both build GetYourGuide links in the `https://www.getyourguide.com/
+    s/?q=...` format — confirmed LIVE (Correction 2 investigation,
+    2026-11-30) to be broken: that endpoint ignores the query entirely and
+    always shows the same generic results (Sydney), exactly the bug Phase
+    A item 1 exists to fix. _attach_booking_urls's activity/sight branch
+    has already been removed so new routes stop getting this broken link
+    baked into stop.booking_url at generation time — see that function's
+    docstring. Running this endpoint would do the opposite: re-populate
+    booking_url with the SAME broken format on every activity stop,
+    which — because the frontend checks `stop.booking_url || gygFallbackUrl`
+    and a non-empty booking_url always wins — would override the correct
+    GYG_LOCATIONS/live-resolve link with a broken one for every route it
+    touches. Left in place only as a historical record of the old
+    approach; no admin.html button calls it.
     """
+    return {
+        "status": "disabled",
+        "reason": "This endpoint's GetYourGuide query format is confirmed broken (always shows the wrong city) — see this function's docstring. It would undo Phase A item 1's fix if run. Left disabled, not deleted.",
+    }
+
+
+def _unused_admin_backfill_activity_booking_urls_body():  # pragma: no cover — dead code, kept only as a historical reference; never called.
     routes = database.list_by_status("approved") + database.list_by_status("pending")
     routes_updated = 0
     stops_updated = 0

@@ -51,6 +51,7 @@ from extractor import (
     fetch_top_comments, is_instagram_url, fetch_instagram_post,
     download_instagram_video, download_instagram_carousel_images,
     resolve_canonical_url, is_supported_platform, is_profile_link,
+    APIFY_API_TOKEN, APIFY_INSTAGRAM_ACTOR,
 )
 from troll_filter import check_is_travel
 from ai_analyzer import (
@@ -1518,6 +1519,65 @@ def places_diagnostic():
     return result
 
 
+@app.get("/admin/instagram-carousel-diagnostic", dependencies=[Depends(verify_admin_secret)])
+def instagram_carousel_diagnostic(url: str):
+    """
+    TEMPORARY (2026-12-01) — debugging why a real, confirmed-live
+    Instagram carousel (Sidecar) post still 422s through the normal
+    /extract flow despite the Item 3 fix (_fetch_instagram_carousel in
+    extractor.py). That function only ever returns None or a filtered
+    dict on failure, which hides WHY it failed (wrong post "type", no
+    carouselImages field, a different field name, an Apify error, etc).
+
+    This makes the SAME real Apify "posts"-mode call (so: same real
+    cost, same `apify~instagram-scraper` actor) `_fetch_instagram_carousel`
+    makes internally, but returns the raw item's shape instead of
+    throwing it away — status, top-level keys, `type`/`productType`,
+    whether `carouselImages` (or anything with "carousel"/"image" in its
+    key name) is present, and its length if so. Never returns the Apify
+    token itself (only whether it's set) or more than 3 raw image URLs
+    (to avoid dumping something huge into a JSON response — the full
+    list length is still reported).
+
+    DELETE once the real Item 3 bug is found and fixed — this is a
+    diagnostic, not a feature.
+    """
+    result: dict = {"apify_token_present": bool(APIFY_API_TOKEN)}
+    if not APIFY_API_TOKEN:
+        result["verdict"] = "APIFY_API_TOKEN is not set in this environment."
+        return result
+    endpoint = f"https://api.apify.com/v2/acts/{APIFY_INSTAGRAM_ACTOR}/run-sync-get-dataset-items"
+    payload = {"directUrls": [url], "resultsType": "posts", "resultsLimit": 1, "addParentData": False}
+    try:
+        resp = requests.post(endpoint, params={"token": APIFY_API_TOKEN}, json=payload, timeout=60)
+        result["http_status"] = resp.status_code
+        resp.raise_for_status()
+        items = resp.json()
+    except requests.RequestException as e:
+        result["verdict"] = f"Apify request failed: {type(e).__name__}: {e}"
+        return result
+    result["item_count"] = len(items)
+    if not items:
+        result["verdict"] = "Apify returned zero items for this URL."
+        return result
+    post = items[0]
+    result["top_level_keys"] = sorted(post.keys())
+    result["type"] = post.get("type")
+    result["productType"] = post.get("productType")
+    image_like_keys = [k for k in post.keys() if "carousel" in k.lower() or "image" in k.lower()]
+    result["image_like_keys"] = {
+        k: (len(post[k]) if isinstance(post[k], list) else post[k]) for k in image_like_keys
+    }
+    carousel_images = post.get("carouselImages") or []
+    result["carouselImages_sample"] = carousel_images[:3]
+    result["verdict"] = (
+        "type == 'Sidecar' and carouselImages present — _fetch_instagram_carousel should have matched this."
+        if post.get("type") == "Sidecar" and carousel_images
+        else "Mismatch found — see 'type'/'productType'/'image_like_keys' above for the real field name/value."
+    )
+    return result
+
+
 @app.get("/admin/gallery-attributions-null-check", dependencies=[Depends(verify_admin_secret)])
 def gallery_attributions_null_check():
     """
@@ -1663,8 +1723,9 @@ def admin_patch_v13_seasonal_accuracy():
     month_destinations_cache data stays locked permanently; a v13
     migration that would have cleared the whole cache again was written
     and then explicitly reverted (see database.py's note at that spot).
-    The two confirmed-wrong entries from her Phase A bug report are
-    hand-edited in place instead:
+    The confirmed-wrong entries from her Phase A bug report, plus one
+    found by this endpoint's own read-only scan on its first live run
+    (2026-12-01), are hand-edited in place instead:
 
       1. April, "Kyoto, Japan" — "Post-peak season period with fewer
          tourists than spring holidays" is backwards: April is Kyoto's
@@ -1677,15 +1738,22 @@ def admin_patch_v13_seasonal_accuracy():
          rains" wet season. Edited to describe the actual rainy-season
          trade-off (quieter parks, lower permit demand, muddier trails)
          instead of a false dry-season claim.
+      3. May, "Serengeti, Tanzania" — "Dry season peak with clear skies
+         perfect for wildlife viewing and safari drives" is backwards:
+         Tanzania's dry season runs roughly June–October; May is the
+         tail end of the "long rains" wet season (confirmed against
+         SafariBookings' own Serengeti climate page, 2026-12-01). Edited
+         to describe the actual trade-off (lush, green, quiet, cheaper,
+         but muddier roads), same pattern as the Kampala fix above.
 
     Also runs ai_analyzer._violates_seasonal_facts (the same v13
     code-level check added to generate_month_calendar for any FUTURE
     regeneration) as a READ-ONLY scan across every entry in all 12
     cached months — reported back, never auto-removed or edited, so
     Gerry can decide by hand whether each flagged entry is a real error
-    or a false positive. Idempotent: the two edits are matched by exact
-    old text (same as v11's patch endpoint), so a second call is a no-op
-    for them, and the scan has no side effects at all.
+    or a false positive. Idempotent: every edit is matched by exact old
+    text (same as v11's patch endpoint), so a second call is a no-op for
+    edits already applied, and the scan has no side effects at all.
     """
     results: dict[str, dict] = {}
 
@@ -1711,6 +1779,12 @@ def admin_patch_v13_seasonal_accuracy():
         "Kampala, Uganda",
         "Dry season creates optimal conditions for gorilla trekking and national park safaris.",
         "The long rains bring lush, green national parks and quieter trails, with lower demand for gorilla trekking permits — though paths can be muddier.",
+    )
+    _edit(
+        "May",
+        "Serengeti, Tanzania",
+        "Dry season peak with clear skies perfect for wildlife viewing and safari drives.",
+        "The long rains are tapering off, leaving the Serengeti lush and green with noticeably fewer visitors and lower prices, though some roads can still be muddy.",
     )
 
     # Read-only scan: every cached entry, every month, checked against the

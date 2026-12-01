@@ -3287,89 +3287,108 @@
     const base = `https://www.skyscanner.net/flights-to/${destSlug}/cheap-flights-to-${destSlug}.html`;
     return SKYSCANNER_PARTNER_MARKER ? `${base}?${SKYSCANNER_PARTNER_MARKER}` : base;
   }
-  // Kiwi.com's real deep-search link (kiwi.com/deep?from=IATA&to=IATA)
-  // needs airport codes, which a free-text destination string can't
-  // reliably provide — linking there with a mismatched/empty code would be
-  // worse than just sending people to Kiwi's own search homepage.
-  // Real tracking link (2026-09-11): 'https://kiwi.tpx.lu/QP43qonE' —
-  // SUPERSEDED 2026-11-30 (Phase A item 5): confirmed live this is
-  // Gerry's Travelpayouts short link with BOTH origin and destination
-  // hard-baked as the literal placeholder "--" — it always opens Kiwi's
-  // search with nothing filled in, regardless of which route it's shown
-  // on, exactly Gerry's "destination always shows '--'" bug report.
-  // Appending query params to it does nothing (confirmed live) since the
-  // "--" is baked into the short link's own stored destination, not
-  // read from the URL that opens it.
+  // Kiwi.com — history of this function, newest fix last:
   //
-  // Fix: use Kiwi's own real search-results URL —
-  // https://www.kiwi.com/en/search/results/-/{city-slug}-{country-slug}/
-  // anytime/anytime/ — which DOES open with the right destination
-  // filled in (confirmed live: .../rome-italy/... opens with "Rome" in
-  // the "To" field). This format is dangerous to guess, though: a wrong
-  // slug does NOT error, it silently redirects to a totally unrelated
-  // fallback route (confirmed live: a bad slug once landed on "Bulgaria
-  // – France" results) — so, same as the GetYourGuide map above, every
-  // entry below was individually opened and confirmed to show the right
-  // city before being added, and an unmapped city hides the Kiwi.com
-  // button entirely rather than ever risking that silent-wrong-city
-  // redirect. Gerry's accepted trade-off for this one link (2026-11-29):
-  // this drops Travelpayouts affiliate tracking for Kiwi.com specifically
-  // until a real per-click tracking format is set up — right destination
-  // with no commission beats commission on a link that never worked.
-  const KIWI_LOCATIONS = {
-    'rome': 'rome-italy', 'seville': 'seville-spain', 'porto': 'porto-portugal',
-    'amsterdam': 'amsterdam-netherlands', 'barcelona': 'barcelona-spain', 'bari': 'bari-italy',
-    'puglia': 'bari-italy', 'budapest': 'budapest-hungary', 'dubai': 'dubai-united-arab-emirates',
-    'edinburgh': 'edinburgh-united-kingdom', 'kotor': 'kotor-montenegro', 'montenegro': 'kotor-montenegro',
-    'mallorca': 'palma-spain', 'malta': 'malta-malta',
-    'mexico city': 'mexico-city-mexico', 'cancun': 'cancun-mexico',
-    'milos': 'plaka-greece', 'malaga': 'malaga-spain', 'paris': 'paris-france',
-    'santorini': 'santorini-greece', 'tokyo': 'tokyo-japan', 'vienna': 'vienna-austria',
-    'bali': 'denpasar-indonesia',
-    'oahu': 'honolulu-hawaii-united-states', 'honolulu': 'honolulu-hawaii-united-states',
-    'hawaii': 'honolulu-hawaii-united-states', 'maui': 'kahului-hawaii-united-states',
-    'big island hawaii': 'hilo-hawaii-united-states', 'big island': 'hilo-hawaii-united-states',
-    'cortina dampezzo': 'cortina-d-ampezzo-italy',
-    'venice': 'venice-italy', 'florence': 'florence-italy', 'naples': 'naples-italy',
-    'madrid': 'madrid-spain', 'granada': 'granada-spain', 'valencia': 'valencia-spain',
-    'ibiza': 'ibiza-spain', 'nice': 'nice-france', 'lyon': 'lyon-france',
-    'brussels': 'city-of-brussels-belgium', 'berlin': 'berlin-germany',
-    'munich': 'munich-germany', 'hamburg': 'hamburg-germany',
-    'prague': 'prague-czechia', 'krakow': 'krakow-poland', 'warsaw': 'warsaw-poland',
-    'athens': 'athens-greece', 'dubrovnik': 'dubrovnik-croatia', 'ljubljana': 'ljubljana-slovenia',
-    'zurich': 'zurich-switzerland', 'copenhagen': 'copenhagen-denmark', 'stockholm': 'stockholm-sweden',
-    'oslo': 'oslo-norway', 'helsinki': 'helsinki-finland', 'reykjavik': 'reykjavik-iceland',
-    'london': 'london-united-kingdom', 'dublin': 'dublin-ireland', 'istanbul': 'istanbul-turkey',
-    'milan': 'milan-italy', 'split': 'split-croatia', 'salzburg': 'salzburg-austria',
-    'new york city': 'new-york-city-new-york-united-states', 'new york': 'new-york-city-new-york-united-states',
-    'los angeles': 'los-angeles-california-united-states',
-    'san francisco': 'san-francisco-california-united-states',
-    'las vegas': 'las-vegas-nevada-united-states', 'miami': 'miami-florida-united-states',
-    'orlando': 'orlando-florida-united-states', 'chicago': 'chicago-illinois-united-states',
-    'boston': 'boston-massachusetts-united-states', 'seattle': 'seattle-washington-united-states',
-    'new orleans': 'new-orleans-louisiana-united-states',
-    'rio de janeiro': 'rio-de-janeiro-state-of-rio-de-janeiro-brazil',
-    'sao paulo': 'sao-paulo-state-of-sao-paulo-brazil',
-    'buenos aires': 'buenos-aires-buenos-aires-argentina',
-    'lima': 'lima-peru', 'cusco': 'cusco-peru', 'bogota': 'bogota-colombia',
-    'cartagena': 'cartagena-colombia',
-    'toronto': 'toronto-ontario-canada', 'vancouver': 'vancouver-british-columbia-canada',
-    'montreal': 'montreal-quebec-canada',
-    'kyoto': 'kyoto-japan', 'osaka': 'osaka-japan', 'bangkok': 'bangkok-thailand',
-    'chiang mai': 'chiang-mai-thailand', 'singapore': 'singapore-singapore',
-    'kuala lumpur': 'kuala-lumpur-malaysia', 'hanoi': 'hanoi-vietnam', 'seoul': 'seoul-south-korea',
-    'hong kong': 'hong-kong-hong-kong-1', 'shanghai': 'shanghai-china', 'beijing': 'beijing-china',
-    'taipei': 'taipei-taiwan', 'manila': 'manila-philippines', 'jerusalem': 'jerusalem-israel',
-    'delhi': 'delhi-india', 'mumbai': 'mumbai-india', 'jaipur': 'jaipur-india',
-    'goa': 'goa-india', 'cairo': 'cairo-egypt', 'cape town': 'cape-town-south-africa',
-    'marrakech': 'marrakesh-morocco', 'marrakesh': 'marrakesh-morocco',
-    'sydney': 'sydney-new-south-wales-australia', 'melbourne': 'melbourne-victoria-australia',
-    'auckland': 'auckland-new-zealand', 'queenstown': 'queenstown-new-zealand',
-    'abu dhabi': 'abu-dhabi-united-arab-emirates', 'doha': 'doha-qatar',
+  // (1) Old tracking link 'https://kiwi.tpx.lu/QP43qonE': confirmed live
+  // this is Gerry's Travelpayouts short link with BOTH origin and
+  // destination hard-baked as the literal placeholder "--" inside Kiwi's
+  // OWN stored redirect target — appending query params to it does
+  // nothing. This was Gerry's "destination always shows '--'" bug report.
+  //
+  // (2) 2026-11-29 first fix: switched to Kiwi's city-slug search-results
+  // URL (kiwi.com/en/search/results/-/{city-slug}-{country-slug}/...),
+  // hand-verified per city since a wrong slug silently redirects to an
+  // unrelated route rather than erroring. This dropped Travelpayouts
+  // tracking entirely, which Gerry then corrected (2026-11-30): untracked
+  // was only ever meant for Skyscanner, where she isn't approved — she IS
+  // approved for Kiwi.com and wants tracking kept, same as every other
+  // partner link on the site.
+  //
+  // (3) 2026-11-30 real fix: per Travelpayouts' own Kiwi.com-specific
+  // docs (support.travelpayouts.com/hc/en-us/articles/360010109719), Kiwi
+  // uses a DIFFERENT tracking mechanism than the tp.media/r?campaign_id=
+  // pattern used for GoCity/GetTransfer/Kiwitaxi below — and the docs
+  // explicitly warn that only links to kiwi.com/deep?... count toward
+  // statistics, not a plain search-results URL. So: KIWI_IATA_CODES maps
+  // each city to a real IATA airport/metro code (hand-verified live,
+  // same "never guess, hide if unmapped" rule as before — a metro code
+  // like NYC/LON/PAR/ROM/MIL/TYO/CHI/SEL/SAO/BUE/RIO/BJS/YTO/YMQ/STO/REK
+  // covers a city's airports where one exists; otherwise the nearest
+  // real airport is used, e.g. Jerusalem→TLV (Tel Aviv, nearest airport
+  // — Jerusalem has none of its own), Kotor→TIV (Tivat), Kyoto→OSA
+  // (Osaka, nearest), Cortina d'Ampezzo→VCE (Venice, nearest)), then
+  // wraps https://www.kiwi.com/deep?to={code} in Travelpayouts' Kiwi
+  // click redirect (c111.travelpayouts.com/click?shmarker=...&promo_id=
+  // 3791&source_type=customlink&type=click&custom_url=...). Confirmed
+  // live end-to-end multiple times (FCO, NYC, LON, ROM, MIL, TYO, TIV,
+  // MLO, CHI, SAO, BUE, RIO, SEL, BJS, SHA, YTO, YMQ, GOI, TLV, STO,
+  // REK, BCN): the redirect lands on the correct city AND the final
+  // Kiwi URL carries a populated affilid param (was empty/"--" before).
+  // Note: omitting "from" doesn't leave origin blank — Kiwi defaults it
+  // to a guessed city (session-dependent); the visitor can still change
+  // it, same as landing on Kiwi's homepage directly, so this is accepted
+  // as-is.
+  const KIWI_IATA_CODES = {
+    'rome': 'ROM', 'seville': 'SVQ', 'porto': 'OPO',
+    'amsterdam': 'AMS', 'barcelona': 'BCN', 'bari': 'BRI', 'puglia': 'BRI',
+    'budapest': 'BUD', 'dubai': 'DXB',
+    'edinburgh': 'EDI', 'kotor': 'TIV', 'montenegro': 'TIV',
+    'mallorca': 'PMI', 'malta': 'MLA',
+    'mexico city': 'MEX', 'cancun': 'CUN',
+    'milos': 'MLO', 'malaga': 'AGP', 'paris': 'PAR',
+    'santorini': 'JTR', 'tokyo': 'TYO', 'vienna': 'VIE',
+    'bali': 'DPS',
+    'oahu': 'HNL', 'honolulu': 'HNL', 'hawaii': 'HNL', 'maui': 'OGG',
+    'big island hawaii': 'ITO', 'big island': 'ITO',
+    'cortina dampezzo': 'VCE',
+    'venice': 'VCE', 'florence': 'FLR', 'naples': 'NAP',
+    'madrid': 'MAD', 'granada': 'GRX', 'valencia': 'VLC',
+    'ibiza': 'IBZ', 'nice': 'NCE', 'lyon': 'LYS',
+    'brussels': 'BRU', 'berlin': 'BER',
+    'munich': 'MUC', 'hamburg': 'HAM',
+    'prague': 'PRG', 'krakow': 'KRK', 'warsaw': 'WAW',
+    'athens': 'ATH', 'dubrovnik': 'DBV', 'ljubljana': 'LJU',
+    'zurich': 'ZRH', 'copenhagen': 'CPH', 'stockholm': 'STO',
+    'oslo': 'OSL', 'helsinki': 'HEL', 'reykjavik': 'REK',
+    'london': 'LON', 'dublin': 'DUB', 'istanbul': 'IST',
+    'milan': 'MIL', 'split': 'SPU', 'salzburg': 'SZG',
+    'new york city': 'NYC', 'new york': 'NYC',
+    'los angeles': 'LAX',
+    'san francisco': 'SFO',
+    'las vegas': 'LAS', 'miami': 'MIA',
+    'orlando': 'MCO', 'chicago': 'CHI',
+    'boston': 'BOS', 'seattle': 'SEA',
+    'new orleans': 'MSY',
+    'rio de janeiro': 'RIO',
+    'sao paulo': 'SAO',
+    'buenos aires': 'BUE',
+    'lima': 'LIM', 'cusco': 'CUZ', 'bogota': 'BOG',
+    'cartagena': 'CTG',
+    'toronto': 'YTO', 'vancouver': 'YVR',
+    'montreal': 'YMQ',
+    'kyoto': 'OSA', 'osaka': 'OSA', 'bangkok': 'BKK',
+    'chiang mai': 'CNX', 'singapore': 'SIN',
+    'kuala lumpur': 'KUL', 'hanoi': 'HAN', 'seoul': 'SEL',
+    'hong kong': 'HKG', 'shanghai': 'SHA', 'beijing': 'BJS',
+    'taipei': 'TPE', 'manila': 'MNL', 'jerusalem': 'TLV',
+    'delhi': 'DEL', 'mumbai': 'BOM', 'jaipur': 'JAI',
+    'goa': 'GOI', 'cairo': 'CAI', 'cape town': 'CPT',
+    'marrakech': 'RAK', 'marrakesh': 'RAK',
+    'sydney': 'SYD', 'melbourne': 'MEL',
+    'auckland': 'AKL', 'queenstown': 'ZQN',
+    'abu dhabi': 'AUH', 'doha': 'DOH',
   };
+  // Kiwi.com-specific Travelpayouts tracking redirect (NOT the generic
+  // tp.media/r?campaign_id= pattern used below for GoCity/GetTransfer/
+  // Kiwitaxi — Kiwi uses its own c111.travelpayouts.com click endpoint;
+  // see the long comment above). shmarker uses the same account marker
+  // (772114) as every other Travelpayouts link on the site.
+  function kiwiTrackedUrl(targetUrl) {
+    return 'https://c111.travelpayouts.com/click?shmarker=772114&promo_id=3791&source_type=customlink&type=click&custom_url=' + encodeURIComponent(targetUrl);
+  }
   function kiwiFlightsUrl(destination) {
-    const slug = KIWI_LOCATIONS[_gygCityKey(destination)];
-    return slug ? `https://www.kiwi.com/en/search/results/-/${slug}/anytime/anytime/` : null;
+    const code = KIWI_IATA_CODES[_gygCityKey(destination)];
+    return code ? kiwiTrackedUrl(`https://www.kiwi.com/deep?to=${code}`) : null;
   }
   // Travel insurance — neither needs a destination in the URL itself.
   function safetyWingUrl() {

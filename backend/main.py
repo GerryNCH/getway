@@ -51,14 +51,13 @@ from extractor import (
     fetch_top_comments, is_instagram_url, fetch_instagram_post,
     download_instagram_video, download_instagram_carousel_images,
     resolve_canonical_url, is_supported_platform, is_profile_link,
-    APIFY_API_TOKEN, APIFY_INSTAGRAM_ACTOR,
 )
 from troll_filter import check_is_travel
 from ai_analyzer import (
     analyse_frames, generate_vibe_match, generate_travel_tips,
     generate_trip_summary, generate_month_calendar, generate_grounded_descriptions,
     _booking_affiliate_url, _expedia_affiliate_url, _hotel_checkin_checkout_for_nights,
-    dedupe_landmark_stops, _getyourguide_affiliate_url,
+    dedupe_landmark_stops, drop_unresolved_generic_stops, _getyourguide_affiliate_url,
     _violates_seasonal_facts, _CALENDAR_MONTHS,
 )
 from quality_check import ai_quality_check
@@ -426,6 +425,20 @@ async def _run_generation_pipeline(
             enrich_itinerary_with_photos(itinerary)
         except Exception as e:
             print(f"[Places] Enrichment failed (non-fatal): {e}")
+
+        # Oct 23 sprint item 13 route-quality pass: drop any stop that's
+        # both generic (AI couldn't confirm a real name) AND unresolved
+        # (Places just above found nothing to anchor it to either) — see
+        # drop_unresolved_generic_stops' docstring. Must run after the
+        # enrichment call above (needs the real lat/lng outcome) and
+        # before the grounded-description pass below (no point spending
+        # that call on a stop about to be dropped anyway).
+        try:
+            dropped_generic = drop_unresolved_generic_stops(itinerary)
+            if dropped_generic:
+                print(f"[Cleanup] Removed {dropped_generic} unresolved generic stop(s)")
+        except Exception as e:
+            print(f"[Cleanup] drop_unresolved_generic_stops failed (non-fatal): {e}")
 
         # ── Layer 7c: task 8 — rewrite descriptions grounded ONLY in Places
         # facts + the AI's own raw video observations ──────────────────────
@@ -1311,7 +1324,7 @@ ADMIN_SECRET = os.getenv("ADMIN_SECRET", "getway2026")
 # hash on purpose — most commits don't change this pipeline at all, and a
 # hash would make every deploy look "out of date" even when nothing here
 # actually changed.
-PIPELINE_VERSION = "2026.11-task15"
+PIPELINE_VERSION = "2026.12-oct23-sprint-b"
 
 
 def verify_admin_secret(x_admin_secret: str = Header(None, alias="X-Admin-Secret")) -> None:
@@ -1516,65 +1529,6 @@ def places_diagnostic():
             )
     except requests.exceptions.RequestException as e:
         result["verdict"] = f"Could not reach Google at all: {type(e).__name__}: {e}"
-    return result
-
-
-@app.get("/admin/instagram-carousel-diagnostic", dependencies=[Depends(verify_admin_secret)])
-def instagram_carousel_diagnostic(url: str):
-    """
-    TEMPORARY (2026-12-01) — debugging why a real, confirmed-live
-    Instagram carousel (Sidecar) post still 422s through the normal
-    /extract flow despite the Item 3 fix (_fetch_instagram_carousel in
-    extractor.py). That function only ever returns None or a filtered
-    dict on failure, which hides WHY it failed (wrong post "type", no
-    carouselImages field, a different field name, an Apify error, etc).
-
-    This makes the SAME real Apify "posts"-mode call (so: same real
-    cost, same `apify~instagram-scraper` actor) `_fetch_instagram_carousel`
-    makes internally, but returns the raw item's shape instead of
-    throwing it away — status, top-level keys, `type`/`productType`,
-    whether `carouselImages` (or anything with "carousel"/"image" in its
-    key name) is present, and its length if so. Never returns the Apify
-    token itself (only whether it's set) or more than 3 raw image URLs
-    (to avoid dumping something huge into a JSON response — the full
-    list length is still reported).
-
-    DELETE once the real Item 3 bug is found and fixed — this is a
-    diagnostic, not a feature.
-    """
-    result: dict = {"apify_token_present": bool(APIFY_API_TOKEN)}
-    if not APIFY_API_TOKEN:
-        result["verdict"] = "APIFY_API_TOKEN is not set in this environment."
-        return result
-    endpoint = f"https://api.apify.com/v2/acts/{APIFY_INSTAGRAM_ACTOR}/run-sync-get-dataset-items"
-    payload = {"directUrls": [url], "resultsType": "posts", "resultsLimit": 1, "addParentData": False}
-    try:
-        resp = requests.post(endpoint, params={"token": APIFY_API_TOKEN}, json=payload, timeout=60)
-        result["http_status"] = resp.status_code
-        resp.raise_for_status()
-        items = resp.json()
-    except requests.RequestException as e:
-        result["verdict"] = f"Apify request failed: {type(e).__name__}: {e}"
-        return result
-    result["item_count"] = len(items)
-    if not items:
-        result["verdict"] = "Apify returned zero items for this URL."
-        return result
-    post = items[0]
-    result["top_level_keys"] = sorted(post.keys())
-    result["type"] = post.get("type")
-    result["productType"] = post.get("productType")
-    image_like_keys = [k for k in post.keys() if "carousel" in k.lower() or "image" in k.lower()]
-    result["image_like_keys"] = {
-        k: (len(post[k]) if isinstance(post[k], list) else post[k]) for k in image_like_keys
-    }
-    carousel_images = post.get("carouselImages") or []
-    result["carouselImages_sample"] = carousel_images[:3]
-    result["verdict"] = (
-        "type == 'Sidecar' and carouselImages present — _fetch_instagram_carousel should have matched this."
-        if post.get("type") == "Sidecar" and carousel_images
-        else "Mismatch found — see 'type'/'productType'/'image_like_keys' above for the real field name/value."
-    )
     return result
 
 

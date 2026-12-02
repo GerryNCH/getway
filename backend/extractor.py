@@ -456,7 +456,24 @@ def _fetch_instagram_carousel(url: str) -> dict | None:
         return None
     post = items[0]
 
-    image_urls = post.get("carouselImages") or []
+    # 2026-12-01 fix: this originally read `carouselImages`, a field that
+    # doesn't actually exist on apify/instagram-scraper's "posts"-mode
+    # Sidecar output — confirmed live via a real carousel post that
+    # `type == "Sidecar"` and `productType == "carousel_container"` were
+    # both correctly set, but the real image list is under `images`
+    # (plain CDN URL strings), so the old field name silently matched
+    # nothing and every real carousel kept 422ing exactly like before
+    # this whole fix existed. Defensively unwraps a dict shape too
+    # (`{"url": ...}`) in case the actor's output ever nests these.
+    raw_images = post.get("images") or post.get("carouselImages") or []
+    image_urls = []
+    for img in raw_images:
+        if isinstance(img, str):
+            image_urls.append(img)
+        elif isinstance(img, dict):
+            u = img.get("url") or img.get("src") or img.get("displayUrl")
+            if u:
+                image_urls.append(u)
     if post.get("type") != "Sidecar" or not image_urls:
         return None
 

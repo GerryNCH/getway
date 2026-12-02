@@ -108,6 +108,28 @@
      classList.toggle() after page load) so the selected pick reliably
      shows as filled purple. */
   .build-trip-vibe-btn.is-active { background: #8B5CF6 !important; color: #fff; border-color: #8B5CF6 !important; }
+  /* Oct 23 sprint item 8 ("пак покрива Paste" — the support button flashes
+     over the Magic Box Paste button on mobile): #support-chat-fab's
+     default-hidden-on-mobile / visible-on-desktop state, and the
+     updateSupportFabVisibility() toggle further down, both work purely
+     through the Tailwind opacity-0 / pointer-events-none / md:opacity-100 /
+     md:pointer-events-auto utility classes already on that button. The
+     Play CDN script (see the script tag at the top of <head>) compiles and
+     injects those utilities' real CSS only after it scans the DOM, so on
+     a slower phone there's a real window, right after first paint, where
+     none of the four have taken effect yet — the button renders fully
+     opaque and clickable in its fixed bottom-right spot, on top of the
+     paste row, until the script catches up. Same root cause already
+     called out for .build-trip-vibe-btn.is-active above. These two rules
+     mirror those same four classes natively (scoped to just this button,
+     same source-order so the md: one still wins at the breakpoint), so the
+     correct state is there from the first frame, and the JS toggle above
+     keeps working unchanged since it flips the very same classes. */
+  #support-chat-fab.opacity-0 { opacity: 0; pointer-events: none; }
+  @media (min-width: 768px) {
+    #support-chat-fab.md\:opacity-100 { opacity: 1; }
+    #support-chat-fab.md\:pointer-events-auto { pointer-events: auto; }
+  }
   /* The vibe-quiz teaser uses the full bento-card width (2-column layout),
      but the active question/result state is a single narrow centered
      column (max-w-md) — left at the card's full width, that reads as a
@@ -269,7 +291,16 @@
       <button type="button" onclick="mobileMenuGo(scrollToRoutes)" class="btn-interactive mt-auto w-full h-[48px] flex items-center justify-center bg-[#8B5CF6] text-white text-sm font-medium rounded-2xl">Browse Routes</button>
     </div>
   </div>
-  <div class="relative h-[80vh] min-h-[520px] w-full overflow-hidden" style="background: linear-gradient(135deg, #1c2128 0%, #334155 55%, #15171A 100%);">
+  <!-- Oct 23 sprint item 8 ("link field above the fold"): on phones this
+       hero used to be a flat 80vh/min 520px, which on a real phone
+       viewport (minus the browser's own address-bar chrome) pushed the
+       AI Magic Box's actual paste input below the first screen — the user
+       had to scroll before they could even see the field they came for.
+       sm: and up keep the original 80vh/520px unchanged (plenty of room
+       there); below sm:, the hero is shorter (58vh, floor 440px) so the
+       card's input row lands above the fold on common phone sizes while
+       still leaving a real hero visual. -->
+  <div class="relative h-[58vh] min-h-[440px] sm:h-[80vh] sm:min-h-[520px] w-full overflow-hidden" style="background: linear-gradient(135deg, #1c2128 0%, #334155 55%, #15171A 100%);">
     <div id="hero-media-layer" class="absolute inset-0"></div>
     <div class="absolute inset-0 hero-top-overlay h-40"></div>
     <div class="absolute inset-0 bg-gradient-to-b from-black/35 via-black/10 to-[#fdfbf7]"></div>
@@ -558,7 +589,12 @@
     <div class="text-center mb-7">
       <div class="text-[10px] md:text-[11px] font-semibold tracking-[0.18em] text-[#8B5CF6] uppercase mb-2">AI-Powered</div>
       <div class="font-serif-display text-[28px] md:text-4xl mb-2">AI Magic Box</div>
-      <div class="text-xs md:text-sm text-gray-600 leading-relaxed px-2.5">Turn any TikTok or Instagram video into a ready-to-book route in 60 seconds.</div>
+      <!-- Oct 23 sprint item 7: "60 seconds" wasn't true — Claude actually
+           watching the video frame by frame plus the Google Places lookup
+           that follows routinely takes well past a minute (confirmed:
+           1.5-5 minutes depending on video length and current API load).
+           A good result late beats a promise broken early. -->
+      <div class="text-xs md:text-sm text-gray-600 leading-relaxed px-2.5">Turn any TikTok or Instagram video into a ready-to-book route — usually in 1.5 to 5 minutes.</div>
     </div>
     <div class="flex items-center gap-2 sm:gap-2.5 mb-3">
       <div class="flex-1 min-w-0 flex items-center gap-2 sm:gap-2.5 h-[52px] px-3 sm:px-4 bg-white/70 border border-gray-200 rounded-2xl">
@@ -592,16 +628,20 @@
       </div>
     </div>
   </div>
-  <!-- Simplified loading state: one steady "Building your itinerary..."
-       label + a rotating "did you know" fact about a different country
-       every ~8s, in a freshly shuffled order each time (see COUNTRY_FACTS +
-       startMagicBoxFactRotation() below). No progress-stage copy, no time
-       estimate — kept deliberately quiet/minimal. -->
+  <!-- Oct 23 sprint item 7: used to be one steady "Building your
+       itinerary..." label the whole time, no indication of what's
+       actually happening or how long it might take — see
+       startMagicBoxStageProgress() below for the real stage-by-stage
+       copy (matches main._run_generation_pipeline's actual order) that
+       now cycles through #magicbox-loading-stage. The rotating "did you
+       know" fact about a different country every ~8s (COUNTRY_FACTS +
+       startMagicBoxFactRotation() below) stays as-is underneath it. -->
   <div id="magicbox-loading" class="hidden mx-5 md:mx-0 px-6 md:px-10 py-16 md:py-20 text-center glass-card rounded-[28px]">
     <div class="w-16 h-16 bg-[#F1EEFF] rounded-full flex items-center justify-center mx-auto mb-6">
       <span id="magicbox-loading-globe" class="text-2xl">🌍</span>
     </div>
-    <div class="text-sm font-medium mb-6">Building your itinerary…</div>
+    <div id="magicbox-loading-stage" class="text-sm font-medium mb-1">Fetching video details…</div>
+    <div class="text-[11px] text-gray-400 mb-5">Usually 1.5–5 minutes — hang tight</div>
     <div class="min-h-[40px] flex items-center justify-center px-2">
       <div id="loading-fact" class="text-[11px] text-gray-500 leading-relaxed max-w-xs transition-opacity duration-500"></div>
     </div>
@@ -718,6 +758,17 @@
         </button>
         <button onclick="showScreen('home')" class="text-base md:text-2xl font-medium font-serif-display text-white" style="text-shadow: 0 1px 8px rgba(0,0,0,0.4);">GetWay<span class="text-[#C4B5FD]">.</span></button>
       </div>
+      <!-- Oct 23 sprint item 9: a Share button for routes generated from a
+           video (and saved Build Your Own Trip routes) — there was no way
+           to send someone the route besides copying the browser's address
+           bar yourself. Hidden by default; shareCurrentRoute()'s caller,
+           pushRouteHistoryState(), only reveals it once the route actually
+           has a real ?route=/?trip= URL behind it (an unsaved Build Your
+           Own Trip preview has no stable link yet, so it stays hidden —
+           see the urlParam guard there). -->
+      <button id="ai-route-share-btn" onclick="shareCurrentRoute()" aria-label="Share this route" class="hidden btn-interactive items-center gap-1 text-[11px] md:text-xs font-medium text-white/90 hover:text-white bg-black/20 hover:bg-black/30 backdrop-blur-sm rounded-full pl-2 pr-3 py-1.5" style="text-shadow: 0 1px 4px rgba(0,0,0,0.3);">
+        <i data-lucide="share-2" class="w-3.5 h-3.5"></i> Share
+      </button>
     </div>
     <div class="absolute left-0 right-0 bottom-0 h-[160px] hero-bottom-overlay">
       <div class="absolute bottom-12 left-6 right-6 md:left-14 md:right-14 flex items-end gap-3 flex-wrap">
@@ -742,10 +793,6 @@
   <div id="ai-route-summary-wrap" class="hidden px-6 md:px-14 lg:px-24 pt-6 md:pt-8">
     <p id="ai-route-summary" class="max-w-2xl md:mx-auto text-center text-sm md:text-base text-gray-600 leading-relaxed"></p>
   </div>
-  <!-- "Do I need a visa?" banner — shown near the top of every route,
-       destination filled in automatically. Admin-toggleable, see
-       isAffiliateSectionEnabled('visa'). -->
-  <div id="ai-route-visa-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mt-6 md:mt-8"></div>
   <!-- ── Destination intro ("getting to know X") — editorial, not a spec
        sheet: photo carousel (same gallery data that used to power a small
        thumbnail-swap-hero strip here — now the strip itself, bigger and
@@ -859,6 +906,15 @@
        "sort this out before you go" trip-prep item; trip-wide, not
        day-specific. Admin-toggleable, see isAffiliateSectionEnabled('gocity'). -->
   <div id="ai-route-gocity-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-8 md:mb-10"></div>
+  <!-- "Do I need a visa?" banner — Oct 23 sprint item 12: used to sit right
+       at the very top (just under the destination summary, before the
+       gallery/map), reading as more urgent/prominent than it should —
+       moved down here with the other "sort this out before you go"
+       trip-prep banners (hotels/flights/GoCity above), last in that group
+       since it's the one that isn't a spend-money booking link. Admin-
+       toggleable, see isAffiliateSectionEnabled('visa'); destination filled
+       in automatically. -->
+  <div id="ai-route-visa-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-8 md:mb-10"></div>
   <!-- Days + stops rendered here (the Day 1 / arrival-day group also gets
        an airport transfer banner injected inline — see renderAiRoute). -->
   <div id="ai-route-days" class="px-5 md:px-14 lg:px-24 pb-16 md:pb-24 max-w-4xl mx-auto"></div>
@@ -2208,6 +2264,12 @@
       params.set(urlParam.name, urlParam.value);
       url = `${location.pathname}?${params.toString()}`;
     }
+    // Item 9: only a route with a real, reloadable URL (the urlParam.value
+    // branch just above) is actually shareable — an unsaved Build Your Own
+    // Trip preview (no urlParam passed) has nothing stable to send yet, so
+    // the Share button stays hidden for that case.
+    const shareBtn = document.getElementById('ai-route-share-btn');
+    if (shareBtn) shareBtn.classList.toggle('hidden', !(urlParam && urlParam.value));
     history.pushState({
       screen: 'ai-route',
       itinerary: itinerary,
@@ -3147,14 +3209,39 @@
   // older cached route). Gerry approved 30 days from today + the route's
   // own duration, 2 adults / 1 room fixed occupancy.
   const HOTEL_SEARCH_LEAD_DAYS = 30;
+  // Item 10 (Oct 23 sprint): "hotel dates should be changeable, not fixed
+  // 30 days ahead" — the date-picker added to each hotel card's booking
+  // block (see renderAiStopCard's bookingBlock) sets this to the
+  // traveler's own chosen check-in date (YYYY-MM-DD string) once they
+  // touch it; null/unset (the default on every fresh page load) falls
+  // back to today + HOTEL_SEARCH_LEAD_DAYS exactly as before Gerry
+  // approved that fixed default originally.
+  window._aiRouteHotelCheckinOverride = null;
   function hotelCheckinCheckout(nights) {
     const n = Math.max(1, Math.round(nights) || 3);
-    const checkin = new Date();
-    checkin.setDate(checkin.getDate() + HOTEL_SEARCH_LEAD_DAYS);
+    let checkin;
+    if (window._aiRouteHotelCheckinOverride) {
+      checkin = new Date(window._aiRouteHotelCheckinOverride + 'T00:00:00');
+    } else {
+      checkin = new Date();
+      checkin.setDate(checkin.getDate() + HOTEL_SEARCH_LEAD_DAYS);
+    }
     const checkout = new Date(checkin);
     checkout.setDate(checkout.getDate() + n);
     const iso = (d) => d.toISOString().slice(0, 10);
     return { checkin: iso(checkin), checkout: iso(checkout) };
+  }
+  // Called by the date-picker's onchange — stores the traveler's choice
+  // and re-renders the current route so every hotel card's booking links
+  // (and the picker's own displayed dates) reflect it. Reuses the exact
+  // same re-render call the AI-route filter chips already use elsewhere
+  // (skipViewTracking=true — this isn't a new page view).
+  function setAiRouteHotelCheckin(dateStr) {
+    if (!dateStr) return;
+    window._aiRouteHotelCheckinOverride = dateStr;
+    if (window._aiRouteFullItinerary) {
+      renderAiRoute(window._aiRouteFullItinerary, window._aiRouteVideoId, window._aiRouteSourceUrl, true);
+    }
   }
   // Parses the leading integer out of an itinerary.duration string (e.g.
   // "5 days") — same best-effort parse as the backend's own
@@ -3901,13 +3988,36 @@
       // two different searches both vaguely labeled "similar", confusing.
       // For confirmed hotels, nothing changes (searchQuery = the real name).
       const primaryQuery = isDescriptionNotName ? similarQuery : searchQuery;
-      const bookingHref = stop.booking_url || bookingAffiliateSearchUrl(primaryQuery, nights);
-      const expediaHref = stop.expedia_url || expediaAffiliateSearchUrl(primaryQuery, nights);
+      // Item 10: once the traveler has touched the date picker below, its
+      // chosen date is what the booking links must reflect — the
+      // server-baked stop.booking_url/expedia_url were generated once, at
+      // itinerary-build time, with the original fixed today+30-days
+      // default, so they can't know about an override made here later.
+      // Build the links fresh client-side (hotelCheckinCheckout already
+      // reads the override) in that case; otherwise keep using the
+      // server-provided link exactly as before.
+      const { checkin: hotelCheckinDate } = hotelCheckinCheckout(nights);
+      const nightsDisplay = Math.max(1, Math.round(nights) || 3);
+      const bookingHref = window._aiRouteHotelCheckinOverride
+        ? bookingAffiliateSearchUrl(primaryQuery, nights)
+        : (stop.booking_url || bookingAffiliateSearchUrl(primaryQuery, nights));
+      const expediaHref = window._aiRouteHotelCheckinOverride
+        ? expediaAffiliateSearchUrl(primaryQuery, nights)
+        : (stop.expedia_url || expediaAffiliateSearchUrl(primaryQuery, nights));
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const datePickerBlock = `
+        <div class="flex items-center gap-2 mb-2.5 text-[11px] text-gray-500">
+          <i data-lucide="calendar" class="w-3.5 h-3.5 text-gray-400 flex-shrink-0"></i>
+          <span>Check-in</span>
+          <input type="date" value="${hotelCheckinDate}" min="${todayIso}" onchange="setAiRouteHotelCheckin(this.value)" aria-label="Hotel check-in date" class="h-7 px-1.5 border border-gray-200 rounded-md text-[11px] text-gray-700 focus:outline-none focus:border-[#8B5CF6]">
+          <span class="text-gray-400 whitespace-nowrap">· ${nightsDisplay} night${nightsDisplay === 1 ? '' : 's'}</span>
+        </div>`;
       // Same dropdown UI either way — Booking.com and Expedia are both
       // legitimate options and the person should get to pick, whether we
       // have a specific hotel name or just the area to search in.
       const bookingBlock = `
         ${unconfirmedNote}
+        ${datePickerBlock}
         <div class="relative mb-2.5">
           <button onclick="toggleAiHotelDropdown('${seed}')" class="btn-interactive w-full h-[44px] flex items-center justify-center gap-1.5 bg-[#8B5CF6] text-white text-xs font-medium rounded-xl">
             ${bookButtonLabel} <i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform"></i>
@@ -3990,7 +4100,22 @@
           ${renderNextStopDistanceHtml(stop)}
         </div>
         ${stop.tip ? `<div class="text-xs text-[#8B5CF6] mt-1.5">💡 ${stop.tip}</div>` : ''}
-        ${stop.category === 'food' ? `<a href="${stop.booking_url || `https://www.google.com/maps/search/${encodeURIComponent(mapsQuery)}`}" onclick="trackAffiliateClick('${videoId}', 'reserve_table')" target="_blank" rel="noopener sponsored" class="btn-interactive inline-flex items-center gap-1.5 mt-2.5 h-[36px] px-4 bg-[#8B5CF6] text-white text-xs font-medium rounded-lg"><i data-lucide="calendar" class="w-3.5 h-3.5"></i>Reserve a table</a>` : ''}
+        ${stop.category === 'food' ? (stop.is_sit_down_restaurant === false
+          /* Oct 23 sprint item 11: a market/food hall/food stand has no
+             table to reserve — "Reserve a table" offered one anyway
+             because this only ever checked category, which lumps markets
+             in under "food" (see backend/ai_analyzer.py's category guide;
+             that's still the right bucket for the Places lookup, it's
+             just not every "food" stop a reservation makes sense for).
+             is_sit_down_restaurant (new field, defaults true so older
+             cached itineraries keep today's behavior) is what actually
+             distinguishes the two; false gets the same plain "Open in
+             Maps" CTA sight/activity stops already use elsewhere, reusing
+             the same mapsUrl as the corner pin button above instead of a
+             reservation link that would make no sense here. */
+          ? `<a href="${mapsUrl}" onclick="trackAffiliateClick('${videoId}', 'open_in_maps')" target="_blank" rel="noopener" class="btn-interactive inline-flex items-center gap-1.5 mt-2.5 h-[36px] px-4 bg-[#8B5CF6] text-white text-xs font-medium rounded-lg"><i data-lucide="map-pin" class="w-3.5 h-3.5"></i>Open in Maps</a>`
+          : `<a href="${stop.booking_url || `https://www.google.com/maps/search/${encodeURIComponent(mapsQuery)}`}" onclick="trackAffiliateClick('${videoId}', 'reserve_table')" target="_blank" rel="noopener sponsored" class="btn-interactive inline-flex items-center gap-1.5 mt-2.5 h-[36px] px-4 bg-[#8B5CF6] text-white text-xs font-medium rounded-lg"><i data-lucide="calendar" class="w-3.5 h-3.5"></i>Reserve a table</a>`
+        ) : ''}
         ${/* Task 13 "three states" fix (Nov 2026), SIGHT only: used to
              gate on !stop.is_free — wrong, since is_free=false only ever
              meant "not CONFIDENT free", not "confident paid". Confirmed
@@ -5057,6 +5182,38 @@
       showFact(factIndex);
     }, 8000);
   }
+  // Oct 23 sprint item 7: real stage-by-stage progress copy, matching
+  // main._run_generation_pipeline's ACTUAL order (metadata fetch, then
+  // Claude's multimodal frame-by-frame analysis — the slow part — then
+  // Google Places enrichment/grounded descriptions, then saving) — not
+  // invented busywork text. POST /extract is one single blocking call
+  // with no incremental progress from the server, so this is a timer
+  // tuned to roughly how long each stage takes on average rather than
+  // literally synced to this specific request — but the stages
+  // themselves and their order are real. Stays on the last stage for as
+  // long as it actually takes rather than looping back or finishing
+  // early on a slow request. Returns a stop function (clears every
+  // pending timer) — call it on both success and failure, same as
+  // clearInterval(interval)/clearInterval(globeInterval) already are.
+  const MAGICBOX_LOADING_STAGES = [
+    'Fetching video details…',
+    'Watching the video frame by frame…',
+    'Finding real places, photos & prices…',
+    'Putting your itinerary together…',
+  ];
+  function startMagicBoxStageProgress() {
+    const el = document.getElementById('magicbox-loading-stage');
+    if (!el) return () => {};
+    el.textContent = MAGICBOX_LOADING_STAGES[0];
+    const stageDelaysMs = [8000, 45000, 60000]; // time ON stage i before advancing to i+1
+    const timers = [];
+    let elapsed = 0;
+    stageDelaysMs.forEach((delay, i) => {
+      elapsed += delay;
+      timers.push(setTimeout(() => { el.textContent = MAGICBOX_LOADING_STAGES[i + 1]; }, elapsed));
+    });
+    return () => timers.forEach(clearTimeout);
+  }
   // Same rotating "did you know" pattern as startMagicBoxFactRotation
   // above, generalized for Build Your Own Trip's two loading states (the
   // candidates spinner and the final build/preview screen) — reused
@@ -5186,12 +5343,12 @@
       return;
     }
     magicBoxShowPanel('magicbox-loading');
-    // Simplified loading state: a steady "Building your itinerary…" label
-    // (static, set in the HTML) plus a rotating country fact below it —
-    // see COUNTRY_FACTS + startMagicBoxFactRotation() above. No stage-by-
-    // stage progress copy, no time estimate.
+    // Item 7: real stage-by-stage progress copy (startMagicBoxStageProgress,
+    // above) plus the existing rotating country fact underneath it — see
+    // COUNTRY_FACTS + startMagicBoxFactRotation() above.
     const interval = startMagicBoxFactRotation();
     const globeInterval = startGlobeSpin('magicbox-loading-globe');
+    const stopStageProgress = startMagicBoxStageProgress();
     try {
       const res = await fetch(`${BACKEND_URL}/extract`, {
         method: 'POST',
@@ -5200,6 +5357,7 @@
       });
       clearInterval(interval);
       clearInterval(globeInterval);
+      stopStageProgress();
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         const thrown = new Error(err.detail || 'Server error');
@@ -5228,6 +5386,7 @@
     } catch (err) {
       clearInterval(interval);
       clearInterval(globeInterval);
+      stopStageProgress();
       const msg = (err && err.message) || '';
       if (msg.includes("doesn't look like a travel video")) {
         // Not a system error — the AI looked and genuinely found no real
@@ -5906,6 +6065,53 @@
     clearTimeout(_tripSavedToastTimer);
     _tripSavedToastTimer = setTimeout(() => el.classList.add('hidden'), 10000);
   }
+  let _linkCopiedToastTimer = null;
+  // Same small bottom-toast pattern as showSavedTripToast above, but for
+  // any generic "link copied" confirmation (Item 9's Share button uses
+  // this on browsers/desktop with no native share sheet) rather than that
+  // one's "Trip saved" wording specifically.
+  function showLinkCopiedToast() {
+    let el = document.getElementById('link-copied-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'link-copied-toast';
+      el.className = 'fixed left-1/2 -translate-x-1/2 bottom-6 z-[60] flex items-center gap-1.5 bg-[#1A1A1A] text-white text-sm px-4 py-2.5 rounded-full shadow-xl max-w-[92vw] whitespace-nowrap';
+      el.innerHTML = '<i data-lucide="check-circle" class="w-4 h-4 text-green-400 flex-shrink-0"></i>Link copied';
+      document.body.appendChild(el);
+    }
+    el.classList.remove('hidden');
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+    clearTimeout(_linkCopiedToastTimer);
+    _linkCopiedToastTimer = setTimeout(() => el.classList.add('hidden'), 2500);
+  }
+  // Item 9 (Oct 23 sprint): Share button on a route generated from video
+  // (or a saved Build Your Own Trip route) — location.href is already the
+  // correct, reloadable link at this point (see pushRouteHistoryState's
+  // own comment on the bug this fixed). Native share sheet where it
+  // exists (mobile browsers, most importantly — this is exactly where
+  // sending a link to a friend actually happens); clipboard + toast
+  // fallback everywhere else (most desktop browsers have no navigator.share).
+  function shareCurrentRoute() {
+    const dest = document.getElementById('ai-route-destination');
+    // #ai-route-destination is deliberately displayed in full caps (see
+    // renderAiRoute), which reads as shouting in a share message — title
+    // case it just for this text.
+    const destRaw = dest ? dest.textContent.trim() : '';
+    const destName = destRaw ? destRaw.replace(/\w\S*/g, w => w.charAt(0) + w.slice(1).toLowerCase()) : '';
+    const shareData = {
+      title: 'GetWay' + (destName ? ' — ' + destName : ''),
+      text: destName ? `Check out this ${destName} route I made with GetWay:` : 'Check out this route I made with GetWay:',
+      url: location.href,
+    };
+    if (navigator.share) {
+      navigator.share(shareData).catch(() => {
+        // AbortError (user dismissed the sheet) and similar — not a real
+        // failure, nothing to fall back to or warn about.
+      });
+    } else {
+      copyTextToClipboard(location.href).then(showLinkCopiedToast);
+    }
+  }
   async function saveBuiltTrip() {
     const state = _buildTripState;
     if (!state.previewItinerary) return;
@@ -5947,6 +6153,14 @@
       }, '', `${location.pathname}?trip=${encodeURIComponent(data.slug)}`);
       const bar = document.getElementById('build-trip-preview-bar');
       if (bar) bar.classList.add('hidden');
+      // Saved — this now has the same real, reloadable ?trip= URL as any
+      // other shareable route (see the history.pushState just above), so
+      // reveal Item 9's Share button here too. This path pushes history
+      // state directly rather than through pushRouteHistoryState() (it
+      // needs state.previewItinerary in there, not a fresh itinerary
+      // object), so it isn't covered by that function's own toggle.
+      const saveShareBtn = document.getElementById('ai-route-share-btn');
+      if (saveShareBtn) saveShareBtn.classList.remove('hidden');
       renderAiRoute(state.previewItinerary, data.slug, '');
       // The preview bar above just silently disappears once saved — with
       // nothing replacing it, there was no way to tell the save actually

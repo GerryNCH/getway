@@ -282,6 +282,7 @@ Schema:
           "description": "One sentence of plain observation — what you can actually see/read in the frames about this stop (appearance, setting, atmosphere, what's visible on screen). NOT a claim about history, fame, rank ('most'/'best'), or anything you can't actually see. This is raw internal material — a later fact-grounded pass rewrites the user-facing description from this plus verified Google Places data, so keep it concrete and visual, not a polished pitch.",
           "tip": "Practical tip from the creator, max 12 words (empty string if none)",
           "is_specific_name": true,
+          "is_sit_down_restaurant": "\"food\" stops only — true for an actual restaurant/café/bar someone walks into, sits down, and could reserve a table at. false for a market, food hall, food stand/stall, or anywhere else there's no table to book (irrelevant for every other category — always put true there).",
           "property_type": "Hotel stops only — e.g. Boutique Hotel, Beach Resort, Guesthouse, Design Hotel (empty string for non-hotel stops)",
           "area_label": "Hotel stops only — the neighbourhood/area, e.g. Old Town, Beachfront (empty string if not identifiable or not a hotel)",
           "transfer_note": "How to get here relative to the hotel or previous stop, in general terms — e.g. 'Short walk from Old Town', 'Boat transfer needed', 'Car recommended'. Empty string if you can't confidently judge this."
@@ -306,6 +307,17 @@ for this specific destination — never invent one. Bad examples to avoid:
 these apply everywhere and say nothing destination-specific. Each tip is
 one short sentence, max ~20 words. Return an empty array only if you
 genuinely can't produce confident, specific tips for this destination.
+
+"tip" — if the creator mentions a price (entry fee, menu item, a deal),
+state it in the destination's own local currency, or EUR if you're not
+sure what the local currency is — never repeat it in whatever currency the
+creator happened to say it in. Creators often talk in their OWN home
+currency out of habit even when reviewing somewhere else (a UK creator
+saying "only £15 for entry" about a bar in Budapest, where the real
+currency is HUF/EUR) — carrying that over verbatim states a foreign
+currency as if it were local, which is just wrong for the actual visitor.
+If you can't confidently convert the figure, drop the price from the tip
+rather than risk stating the wrong currency as fact.
 
 "price_category" — your best estimate of the overall trip's price level based
 on what's actually visible: budget hostel/guesthouse, street food, public
@@ -355,6 +367,16 @@ confident.
           "Cliffside restaurant with blue umbrellas, Positano")
 This flag is used to decide whether to show a direct booking link or a
 "search this area" fallback — get it right rather than defaulting to true.
+
+"is_sit_down_restaurant" (category "food" only) — true for a genuine
+restaurant, café, or bar: somewhere with tables where a visitor walks in,
+sits down, and could book ahead. false for a market, food hall, food
+stand/stall/truck, or any other food-category place with no table to
+reserve — the frontend shows a "Reserve a table" button only when this is
+true, and "Open in Maps" otherwise, so getting this wrong either offers a
+reservation that makes no sense for a market stall or denies one to an
+actual restaurant. Always true for every other category (meaningless
+there, but keep the field present).
 
 Category guide:
   hotel    → accommodation, guesthouse, resort, Airbnb
@@ -477,6 +499,73 @@ def dedupe_landmark_stops(itinerary: Itinerary) -> int:
                     seen.add(key)
             kept.append(stop)
         day.stops = kept
+    return dropped
+
+
+def drop_unresolved_generic_stops(itinerary: Itinerary) -> int:
+    """
+    Oct 23 sprint item 13 (Gerry: unnamed stops like "Rooftop bar with
+    Danube view" should be "either a specific place, or not a stop at
+    all"): drops a stop that is BOTH generic (is_specific_name=False — the
+    AI itself couldn't confirm a real named place, so "name" is a
+    description it wrote, not something a visitor could search for or
+    book) AND unresolved (lat/lng still None after
+    places.enrich_itinerary_with_photos ran — Places had nothing to
+    anchor it to either). Neither source could turn it into a real,
+    findable place, so keeping it around as if it were an itinerary stop
+    is actively misleading (no map pin, no booking link that could work,
+    just a vague sentence masquerading as a stop).
+
+    Deliberately NOT "activity" — a generic activity (snorkelling, an ATV
+    ride) already has a real, useful fallback Gerry signed off on
+    separately (a working GetYourGuide search button regardless of
+    Places match — see places.backfill_stop_facts' docstring), so it's
+    kept even unresolved. Also never "hotel" — an unconfirmed hotel
+    already falls back to a "similar hotels in the area" search, which is
+    still a genuinely useful link, not a dead end.
+
+    Must run AFTER enrich_itinerary_with_photos (needs the real lat/lng
+    outcome, not just what the AI claimed) — called from
+    main._run_generation_pipeline in that order. A day that ends up with
+    zero stops after this is dropped too, so the itinerary never shows an
+    empty day card.
+
+    Mutates itinerary.days in place and returns how many stops were
+    dropped (0 = nothing to do).
+    """
+    dropped = 0
+    kept_days = []
+    for day in itinerary.days:
+        kept = []
+        for stop in day.stops:
+            if (
+                stop.category not in ("activity", "hotel")
+                and not getattr(stop, "is_specific_name", True)
+                and stop.lat is None
+            ):
+                print(f"[Cleanup] Dropping unresolved generic stop '{stop.name}' (day {day.day}, {stop.category})")
+                dropped += 1
+                continue
+            kept.append(stop)
+        day.stops = kept
+        if kept:
+            kept_days.append(day)
+        else:
+            print(f"[Cleanup] Day {day.day} left with 0 stops after dropping generic ones — removing the day")
+    # Renumber sequentially (1, 2, 3...) so dropping a day never leaves a
+    # gap like "Day 1" then "Day 3" — index.html's renderAiRoute displays
+    # day.day's own value directly, not the array position.
+    for i, day in enumerate(kept_days):
+        day.day = i + 1
+    if len(kept_days) != len(itinerary.days):
+        # A whole day was dropped — keep itinerary.duration (e.g. "5 days",
+        # read elsewhere for hotel night counts — see
+        # main._hotel_checkin_checkout) in sync with the real day count,
+        # rather than silently overstating it by however many days were
+        # just removed.
+        n = len(kept_days)
+        itinerary.duration = f"{n} day" if n == 1 else f"{n} days"
+    itinerary.days = kept_days
     return dropped
 
 

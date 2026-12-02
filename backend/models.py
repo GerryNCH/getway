@@ -38,6 +38,16 @@ class Stop(BaseModel):
                                     # Defaults True so cached itineraries
                                     # generated before this field existed
                                     # keep their old (assumed-specific) behavior.
+    is_sit_down_restaurant: bool = True  # "food" stops only (Oct 23 sprint
+                                    # item 11): False = a market, food hall,
+                                    # food stand/stall, or similar — there's
+                                    # no table to reserve, so the frontend
+                                    # shows "Open in Maps" instead of
+                                    # "Reserve a table" for these. Defaults
+                                    # True (restaurant/café/bar) so cached
+                                    # itineraries from before this field
+                                    # existed keep today's existing behavior.
+                                    # Meaningless for any non-"food" category.
     booking_url: str = ""  # Affiliate/booking link generated server-side in
                             # ai_analyzer.py: Booking.com (via CJ affiliate)
                             # for hotel stops, Google Maps search for food

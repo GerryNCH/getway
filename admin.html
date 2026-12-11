@@ -619,6 +619,7 @@ function buildCard(item, listType) {
         <span class="text-gray-400 font-sans text-sm font-normal">· ${escapeHtml(item.duration)}</span>
         ${dupCount > 1 ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">Duplicate clip (${dupCount}×)</span>` : ""}
         ${item.pending_regeneration ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">🆕 New version pending</span>` : ""}
+        ${item.is_private ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-gray-600 bg-gray-200 px-2 py-0.5 rounded-full">🔒 Private</span>` : ""}
         <span class="qc-score-badge text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full hidden"></span>
       </div>
       <div class="text-[11px] text-gray-400 mt-0.5">
@@ -662,6 +663,7 @@ function buildCard(item, listType) {
     if (item.url) {
       secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
     }
+    secondary.appendChild(makePillBtn(item.is_private ? "Make public" : "Make private", "pill-gray", () => doTogglePrivacy(item.video_id, item.is_private), lockIconSvg()));
     secondary.appendChild(makePillBtn("Clear cache", "pill-gray", () => doClearCache(item.video_id), refreshIconSvg()));
   } else {
     secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
@@ -672,6 +674,7 @@ function buildCard(item, listType) {
     if (item.url) {
       secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
     }
+    secondary.appendChild(makePillBtn(item.is_private ? "Make public" : "Make private", "pill-gray", () => doTogglePrivacy(item.video_id, item.is_private), lockIconSvg()));
     secondary.appendChild(makePillBtn("Hide", "pill-gray", () => doHide(item.video_id), eyeOffIconSvg()));
     secondary.appendChild(makePillBtn("Clear cache", "pill-red solid", () => doClearCache(item.video_id), refreshIconSvg()));
   }
@@ -726,6 +729,7 @@ function searchCheckIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fi
 function playIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke="none"/></svg>`; }
 function plusIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14"/></svg>`; }
 function sparklesIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg>`; }
+function lockIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`; }
 
 function toggleEditor(card) { card.querySelector(".editor").classList.toggle("hidden"); }
 
@@ -1203,6 +1207,16 @@ async function doSave(videoId, editorWrap) {
 async function doApprove(videoId) { try { await apiPost(`/admin/approve/${encodeURIComponent(videoId)}`); loadTab(ACTIVE_TAB); } catch (e) { alert("Error: " + e.message); } }
 async function doReject(videoId) { if (!confirm("Reject this route?")) return; try { await apiPost(`/admin/reject/${encodeURIComponent(videoId)}`); loadTab(ACTIVE_TAB); } catch (e) { alert("Error: " + e.message); } }
 async function doHide(videoId) { try { await apiPost(`/admin/hide/${encodeURIComponent(videoId)}`); loadTab(ACTIVE_TAB); } catch (e) { alert("Error: " + e.message); } }
+// Fix 4 (Dec 2026) — "Private" toggle: every new Magic Box route starts
+// private, independent of approve/reject; this is what makes one public
+// (or private again). isPrivate is the CURRENT state, so this always
+// calls whichever endpoint flips it.
+async function doTogglePrivacy(videoId, isPrivate) {
+  try {
+    await apiPost(`/admin/${isPrivate ? "make-public" : "make-private"}/${encodeURIComponent(videoId)}`);
+    loadTab(ACTIVE_TAB);
+  } catch (e) { alert("Error: " + e.message); }
+}
 async function doClearCache(videoId) {
   if (!confirm("This permanently deletes this route from the cache. You'll be able to paste the same TikTok link into Magic Box again and get a fresh AI-generated version. Continue?")) return;
   try { await apiDelete(`/admin/route/${encodeURIComponent(videoId)}`); loadTab(ACTIVE_TAB); }

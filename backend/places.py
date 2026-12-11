@@ -314,7 +314,14 @@ _ACTIVITY_TYPE_QUERY_TERMS = {
     "nature": "guided hiking tours and outdoor excursions",
     "history": "guided historical walking tours",
     "beach": "boat tours, sailing and water sports",
-    "food": "food tours, cooking classes and tastings",
+    # Was "food tours, cooking classes and tastings" — confirmed live
+    # (2026-12-05, Lisbon test) that phrase only ever surfaces paid food
+    # experiences (cooking schools, guided food tours), never an actual
+    # restaurant to eat a meal at — exactly Gerry's "restaurants when food
+    # is selected" bug report. Restaurants/eateries now lead the query so
+    # they dominate the Text Search results; food tours stay in as a
+    # secondary mention so that angle isn't lost entirely.
+    "food": "best restaurants, local eateries and food tours",
     "art": "art workshops and painting classes",
     "adventure": "adventure tours and adrenaline activities",
     "family": "family-friendly tours and activities",

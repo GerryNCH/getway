@@ -267,6 +267,19 @@ class Itinerary(BaseModel):
                                            # name, more stable) to pick a
                                            # real per-country iVisa link —
                                            # see index.html's iVisaUrl.
+    is_private: bool = False  # Fix 4 (Dec 2026): True means this route is
+                                # reachable only via its own direct link —
+                                # excluded from the public library/search
+                                # (GET /routes) and given a noindex tag on
+                                # the frontend. Every brand-new Magic Box
+                                # route starts True (see
+                                # database.save_itinerary); an admin
+                                # switches it off via POST
+                                # /admin/make-public/{video_id} when ready
+                                # to publish it widely. False (default) for
+                                # every route saved before this field
+                                # existed, i.e. unchanged/public, same as
+                                # today.
     pipeline_version: str = ""  # Task 15 (Nov 2026, "Generate again"): which
                                    # build of the extraction pipeline produced
                                    # this route's CURRENT content — see

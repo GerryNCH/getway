@@ -325,6 +325,22 @@ def init_db() -> None:
             # below. NULL means "nothing pending". Never touched by
             # save_itinerary or save_regenerated_itinerary themselves.
             conn.execute("ALTER TABLE itineraries ADD COLUMN pending_regeneration_json TEXT DEFAULT NULL")
+        if "is_private" not in existing_cols:
+            # Fix 4 (Dec 2026, Gerry's "private route" request): a private
+            # route is reachable only via its own direct link (GET
+            # /itinerary/{video_id} and GET /trip/{slug} never filter on
+            # this — unchanged) but is excluded from the public library/
+            # search (list_public_approved below) and, on the frontend,
+            # gets a noindex meta tag. DEFAULT 0 here means every EXISTING
+            # row (already-approved, already-live routes) stays exactly as
+            # public as it is today after this migration runs — this
+            # column only starts new Magic Box routes private, via the
+            # explicit value save_itinerary() writes below, never via this
+            # schema default. Independent of `status`: an admin can
+            # approve a route (content is good) while it's still private
+            # (not ready to show publicly) — both must hold for the route
+            # to appear in the library/search.
+            conn.execute("ALTER TABLE itineraries ADD COLUMN is_private INTEGER DEFAULT 0")
 
         # Migration: stop_cache gained lat/lng (so a cache hit can restore
         # the stop's map pin, not just its photo — previously only a fresh
@@ -773,6 +789,7 @@ def get_itinerary(video_id: str) -> Itinerary | None:
         destination_country=row["destination_country"] or "",
         destination_country_code=row["destination_country_code"] or "",
         pipeline_version=row["pipeline_version"] or "",
+        is_private=bool(row["is_private"]),
     )
 
 
@@ -843,8 +860,9 @@ def save_itinerary(video_id: str, url: str, itinerary: Itinerary, pipeline_versi
                 generation_cost_usd, car_rental_recommended, car_rental_note,
                 car_rental_photo_url, car_rental_attribution_json,
                 fun_fact, travel_tips_json, fun_facts_json,
-                destination_country, destination_country_code, pipeline_version)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                destination_country, destination_country_code, pipeline_version,
+                is_private)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 video_id,
                 url,
@@ -869,9 +887,16 @@ def save_itinerary(video_id: str, url: str, itinerary: Itinerary, pipeline_versi
                 itinerary.destination_country,
                 itinerary.destination_country_code,
                 pipeline_version,
+                # Fix 4 (Dec 2026): every brand-new Magic Box route starts
+                # PRIVATE (1) — Gerry's explicit default — regardless of
+                # the column's own schema DEFAULT 0 above (that default is
+                # only for existing rows the migration touches). She
+                # switches a route public herself via
+                # set_route_privacy/POST /admin/make-public.
+                1,
             ),
         )
-    print(f"[DB] Saved itinerary for {video_id} ({itinerary.destination})")
+    print(f"[DB] Saved itinerary for {video_id} ({itinerary.destination}) — private by default")
 
 
 def save_regenerated_itinerary(video_id: str, itinerary: Itinerary, pipeline_version: str = "") -> bool:
@@ -1114,6 +1139,7 @@ def _row_to_admin_dict(row: sqlite3.Row) -> dict:
         "destination_country": row["destination_country"] or "",
         "destination_country_code": row["destination_country_code"] or "",
         "pending_regeneration": json.loads(row["pending_regeneration_json"]) if row["pending_regeneration_json"] else None,
+        "is_private": bool(row["is_private"]),
     }
 
 
@@ -1446,7 +1472,9 @@ def list_public_approved() -> list[dict]:
             """SELECT video_id, destination, duration, days_json, hero_photo_url,
                       price_category, tags_json, creator_handle, summary, fun_fact,
                       destination_country_code
-               FROM itineraries WHERE status = 'approved' ORDER BY created_at DESC"""
+               FROM itineraries
+               WHERE status = 'approved' AND (is_private = 0 OR is_private IS NULL)
+               ORDER BY created_at DESC"""
         ).fetchall()
     result = []
     for r in rows:
@@ -1486,6 +1514,23 @@ def set_status(video_id: str, status: str) -> bool:
     with _conn() as conn:
         cur = conn.execute(
             "UPDATE itineraries SET status = ? WHERE video_id = ?", (status, video_id)
+        )
+    return cur.rowcount > 0
+
+
+def set_route_privacy(video_id: str, is_private: bool) -> bool:
+    """
+    Fix 4 (Dec 2026) — the admin panel's "Private" toggle. Independent of
+    `status`: a route can be approved (content is good) and still private
+    (not ready for public discovery), or even pending and already flipped
+    public (not the normal flow, but nothing stops it — list_public_approved
+    still requires status='approved' too, so it has no visible effect until
+    also approved). Returns False if video_id doesn't exist.
+    """
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE itineraries SET is_private = ? WHERE video_id = ?",
+            (int(is_private), video_id),
         )
     return cur.rowcount > 0
 

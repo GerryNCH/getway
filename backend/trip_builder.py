@@ -223,9 +223,9 @@ _CURATION_SYSTEM = """You are curating raw Google Places search results into a c
 You will receive a destination and a JSON array of raw candidates, each with an "index", "name", "types", "rating", and "user_rating_count".
 
 Your job for EACH candidate:
-1. Decide whether it's a genuine, tourist-worthy attraction, activity, or place to eat — DROP anything that clearly isn't (parking garages, generic ATMs/banks, gas stations, residential buildings, chain pharmacies, anything that isn't actually a place a traveler would choose to visit).
+1. Decide whether it's a genuine, tourist-worthy attraction, activity, or place to eat — DROP anything that clearly isn't (parking garages, generic ATMs/banks, gas stations, residential buildings, chain pharmacies, ordinary grocery stores/supermarkets/convenience stores, anything that isn't actually a place a traveler would choose to visit).
 2. DROP near-duplicates of another candidate in the same list (e.g. two listings for the same landmark under slightly different names) — keep only the better-named one.
-3. Assign one category: sight | food | activity | beach | village. Never "hotel" — this list never includes accommodation. Base this ONLY on what the place actually IS, never on which search found it: use "sight" for a place primarily visited/viewed — a museum, landmark, church, historical site, viewpoint, or park — even if it was found via an activity-type search, if that's genuinely what it is. Use "activity" for a bookable experience or thing you DO rather than a place you visit to look at — a guided tour, cooking class, boat trip, theme park ride, adventure/adrenaline activity, art workshop.
+3. Assign one category: sight | food | activity | beach | village. Never "hotel" — this list never includes accommodation. Base this ONLY on what the place actually IS, never on which search found it: use "sight" for a place primarily visited/viewed — a museum, landmark, church, historical site, viewpoint, or park — even if it was found via an activity-type search, if that's genuinely what it is. Use "activity" for a bookable experience or thing you DO rather than a place you visit to look at — a guided tour, cooking class, boat trip, theme park ride, adventure/adrenaline activity, art workshop. A grocery store, supermarket, convenience store, department store, or shopping mall is NEVER "food" even if it sells food or has a food court — use "sight" for it if it's genuinely a notable, well-known attraction in its own right (e.g. a famous landmark mall or market hall), otherwise drop it per rule 1 (not a place a traveler specifically chooses to visit).
 4. "estimated_price" — a short realistic ballpark price string (e.g. "€16", "€10-15", "€25-30") ONLY for a paid attraction/activity/tour you have reasonably confident general knowledge of — well-known museums, monuments, landmarks, popular tours. Leave it as "" (empty string) whenever the place is free, OR whenever you are not confident enough in a specific number to avoid a misleading guess. Never invent a precise-sounding price for a place you don't actually have real knowledge of — a missing estimate is far better than a wrong one.
 5. "is_free" — true if this SPECIFIC place is free to enter/visit with no admission charge, false if it normally requires paying an entry fee or is a paid activity/experience/tour/class. Use your real knowledge of the specific place — don't default to true. When genuinely unsure, false is the safer default (a rough price estimate is better than wrongly claiming something is free).
 6. "is_full_day" — true if visiting this properly typically takes most or all of a full day (a theme park, a day-trip island, a large safari/wildlife park, a major hiking trail, a full-day fjord or boat cruise, a distant day excursion). false for anything shorter (most museums, landmarks, quick tours, restaurants, viewpoints) — false is the default for the vast majority of places, so only mark true when you're genuinely confident it eats an entire day.
@@ -662,6 +662,25 @@ def _split_evenly_by_proximity(attractions: list[dict], num_slots: int) -> list[
         size = base + (1 if slot_i < remainder else 0)
         slots[slot_i].extend(without_coords[idx:idx + size])
         idx += size
+
+    # Real bug this fixes (confirmed live, 2026-12-05, Lisbon test — Gerry's
+    # "more logical day ordering" report): slots come out in PATH order,
+    # which starts wherever _nearest_neighbor_order's arbitrary-but-
+    # deterministic westmost-point rule happens to start — for a selection
+    # spanning a city plus a nearby day-trip town (e.g. central Lisbon +
+    # Belém + Sintra), that's often the day-trip town, not the city itself.
+    # build_trip() anchors the hotel to Day 1's cluster (see its own
+    # comment), so Day 1 landing on a 1-2-stop day-trip cluster put the
+    # traveler's hotel for the WHOLE multi-night stay in that day-trip town
+    # instead of the city where most of their selected stops actually are.
+    # Sorting slots by descending size (stable — same-size slots keep their
+    # original path order relative to each other) puts the richest, most
+    # representative cluster first instead: that's normally the traveler's
+    # actual home base, a smaller day-trip-sized cluster now lands later in
+    # the trip instead of anchoring it, and nothing about the clustering or
+    # the within-day stop order changes, just which day number each
+    # cluster is assigned to.
+    slots.sort(key=len, reverse=True)
     return slots
 
 

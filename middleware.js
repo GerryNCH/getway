@@ -128,9 +128,29 @@ export default async function middleware(request) {
 
     const rewritten = injectRouteMeta(html, { title, description, image, url: canonicalUrl });
 
-    return new Response(rewritten, {
+    // Fix 4 (Dec 2026, Gerry's "private route" request): a private route's
+    // ONLY entry point is exactly this — a direct ?route=<id> link — so this
+    // middleware sees every single visit (crawler or human) to a private
+    // route, making it the one correct place to keep it out of search
+    // indexes. Done two ways, both server-side (so they apply before any
+    // JS runs, unlike a client-side <meta> tag, which share-preview and
+    // some search crawlers never execute): the HTTP header (the mechanism
+    // Google's own docs recommend as most reliable) and, belt-and-suspenders,
+    // an inline <meta> tag for any crawler that only reads HTML. Neither
+    // touches public routes or the plain homepage (both return next() above,
+    // before this code ever runs).
+    const isPrivate = !!itinerary.is_private;
+    const finalHtml = isPrivate
+      ? rewritten.replace('<head>', '<head>\n<meta name="robots" content="noindex, nofollow">')
+      : rewritten;
+    const headers = { 'content-type': 'text/html; charset=utf-8' };
+    if (isPrivate) {
+      headers['x-robots-tag'] = 'noindex, nofollow';
+    }
+
+    return new Response(finalHtml, {
       status: 200,
-      headers: { 'content-type': 'text/html; charset=utf-8' },
+      headers,
     });
   } catch (err) {
     // Anything at all goes wrong — never show a broken page over this.

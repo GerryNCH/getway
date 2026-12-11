@@ -279,7 +279,7 @@ Schema:
         {
           "name": "Exact location name as a tourist would search it",
           "category": "hotel|sight|food|activity|beach|village",
-          "description": "One sentence of plain observation — what you can actually see/read in the frames about this stop (appearance, setting, atmosphere, what's visible on screen). NOT a claim about history, fame, rank ('most'/'best'), or anything you can't actually see. This is raw internal material — a later fact-grounded pass rewrites the user-facing description from this plus verified Google Places data, so keep it concrete and visual, not a polished pitch.",
+          "description": "1-2 short sentences a TRAVELER reads on the route page — what this place is and why it's worth the stop. Base it on what you can infer from the frames (appearance, setting, atmosphere, what the creator highlighted), but write it as a plain, natural sentence about the PLACE ITSELF — never describe the video, the footage, or your own observation process. Forbidden: 'visible on screen', 'photographed from street level', 'identifiable in the frame/footage', 'implied by the creator's caption/on-screen text', or any other mention of frames/video/footage/caption/screen — those describe the evidence, not the place, and must never appear in this field. Also NOT a claim about history, fame, rank ('most'/'best'), or anything you can't actually see. A later pass may rewrite this using verified Google Places data when available — but this exact text is also what the traveler sees directly if that later pass is ever skipped, so it must already read like a normal travel-guide sentence, never a raw observation note.",
           "tip": "Practical tip from the creator, max 12 words (empty string if none)",
           "is_specific_name": true,
           "is_sit_down_restaurant": "\"food\" stops only — true for an actual restaurant/café/bar someone walks into, sits down, and could reserve a table at. false for a market, food hall, food stand/stall, or anywhere else there's no table to book (irrelevant for every other category — always put true there).",
@@ -384,8 +384,14 @@ Category guide:
              Caesars Palace, etc.) are ALWAYS "hotel" even though they are also
              tourist attractions. If a place has the word "Resort", "Hotel", or
              "Suites" in its name, classify as "hotel" regardless of visual appearance.
-  sight    → landmark, viewpoint, museum, cathedral, village, natural feature
-  food     → restaurant, café, bar, market, beach club with food/drinks
+  sight    → landmark, viewpoint, museum, cathedral, village, natural feature,
+             and any grocery store, supermarket, convenience store, or
+             shopping mall — NEVER "food", even though groceries/snacks are
+             sold there; it's not a place a traveler eats a meal at
+  food     → restaurant, café, bar, food market/street-food market (people
+             buying and eating prepared food on the spot — NOT a grocery
+             store or supermarket, which is "sight" above), beach club with
+             food/drinks
   activity → water sport, hike, tour, boat trip, zip-line
   beach    → beach with no primary food/bar focus
 
@@ -735,8 +741,10 @@ def generate_grounded_descriptions(stops: list[dict]) -> tuple[dict[str, str], f
     never history/years/invented numbers/superlatives/comparisons. Called
     AFTER places.enrich_itinerary_with_photos() has populated each stop's
     Places facts, for both video-extracted routes (video_notes = that
-    stop's original AI-written `description`, i.e. what analyse_frames'
-    SYSTEM_PROMPT calls "raw internal material") and Build Your Own Trip
+    stop's original AI-written `description` — already a traveler-facing
+    1-2 sentences per analyse_frames' SYSTEM_PROMPT, fixed 2026-12-10 so
+    it never leaks frame/video-evidence phrasing even as a fallback when
+    this grounding pass is skipped) and Build Your Own Trip
     (no video at all, so video_notes="" for every stop — descriptions come
     purely from Places facts there).
 

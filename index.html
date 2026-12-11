@@ -142,6 +142,18 @@
      git history) made the quiz read as a separate popup appearing over
      the teaser instead of the same card just showing different content,
      which is exactly what it must NOT do. */
+  /* Bug fix (confirmed live, 2026-12-05 — Gerry's "question title hides
+     under the menu" report): openVibeQuiz() calls
+     vibe-quiz-card.scrollIntoView({block:'start'}), which aligns the
+     card's top edge flush with the viewport's top edge. #site-nav is
+     `position: fixed; top: 0`, ~87-89px tall at both desktop and mobile
+     widths, so a flush scroll lands the card's heading and "Question 1
+     of 7" progress bar directly behind the nav bar — only the answer
+     options below them end up visible. scroll-margin-top tells
+     scrollIntoView to stop that many px short of flush instead, which is
+     the standard fix for a page with a fixed/sticky header; no JS change
+     needed. 110px = nav height (~89px) + a small visual buffer. */
+  #vibe-quiz-card { scroll-margin-top: 110px; }
   .hero-bottom-overlay {
     background: linear-gradient(to top, rgba(10,12,16,0.80), rgba(10,12,16,0.35) 45%, rgba(10,12,16,0.05) 75%, rgba(10,12,16,0) 100%);
   }
@@ -1209,13 +1221,13 @@
     <div class="text-center mb-6">
       <div class="text-[10px] md:text-[11px] font-semibold tracking-[0.18em] text-[#8B5CF6] uppercase mb-2">Build Your Own Trip</div>
       <div class="font-serif-display text-[26px] md:text-3xl mb-2">Pick your attractions</div>
-      <div class="text-xs md:text-sm text-gray-600 leading-relaxed px-2.5">Tap the ones you want to include — nothing's picked yet.</div>
+      <div id="build-trip-step4-subtitle" class="text-xs md:text-sm text-gray-600 leading-relaxed px-2.5">Tap the ones you want to include — nothing's picked yet.</div>
     </div>
     <div id="build-trip-candidates-loading" class="text-center py-14">
       <div class="w-14 h-14 bg-[#F1EEFF] rounded-full flex items-center justify-center mx-auto mb-4">
         <span id="build-trip-loading-globe" class="text-2xl">🌍</span>
       </div>
-      <div class="text-sm font-medium">Finding great places…</div>
+      <div id="build-trip-loading-stage" class="text-sm font-medium">Finding great places…</div>
       <!-- Generic rotating "did you know" country trivia (see
            COUNTRY_FACTS/startBuildTripFactRotation) — not destination- or
            AI-specific, just something light to read during the wait. -->
@@ -1937,7 +1949,7 @@
           destination = {
             name: data.destination,
             blurb: data.blurb || '',
-            hashtag: data.destination.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, ''),
+            hashtag: data.destination.split(',')[0].toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, ''),
           };
         }
       }
@@ -3008,9 +3020,15 @@
       const matchedRoute = findGetwayRouteForDestination(item.destination);
       const routed = !!matchedRoute;
       const photo = RANKING_PHOTOS[item.key] ? RANKING_PHOTOS[item.key].url : '';
-      const clickAttr = routed ? ` onclick="openRouteCard('${matchedRoute.slug}')"` : '';
+      // Item 17 (3-phase sprint): "No route yet" rows were dead ends —
+      // route them into Build Your Own Trip for this destination instead,
+      // same startBuildTrip(destination) entry point the vibe-quiz's
+      // "Build a trip" button already uses.
+      const clickAttr = routed
+        ? ` onclick="openRouteCard('${matchedRoute.slug}')"`
+        : ` onclick="startBuildTrip('${item.destination.replace(/'/g, "\\'")}')"`;
       return `
-      <div data-aos="fade-up" data-aos-delay="${i * 40}"${clickAttr} class="bento-card bg-white rounded-[22px] p-4 md:p-5 flex items-center gap-4 ${item.highlight ? 'border border-[#C4B5FD]' : ''} ${routed ? 'btn-interactive cursor-pointer' : ''}">
+      <div data-aos="fade-up" data-aos-delay="${i * 40}"${clickAttr} class="bento-card bg-white rounded-[22px] p-4 md:p-5 flex items-center gap-4 ${item.highlight ? 'border border-[#C4B5FD]' : ''} btn-interactive cursor-pointer">
         <div class="font-serif-display text-xl md:text-2xl text-gray-300 w-8 flex-shrink-0">${item.rank ? String(item.rank).padStart(2, '0') : '★'}</div>
         <div class="relative w-12 h-12 rounded-2xl flex-shrink-0 overflow-hidden" style="background:${gradientFor(seed)}">
           <img src="${photo}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="imgFallback(this,'map-pin','${seed}')">
@@ -3114,6 +3132,18 @@
     const emptyEl = document.getElementById('month-destinations-empty');
     const regionEmptyEl = document.getElementById('month-destinations-region-empty');
     const myMonth = month;
+    // Gerry's "old cards briefly visible on month switch" report (Item
+    // 15a): couldn't reproduce a genuine stale-data bug — instrumented the
+    // clear/replace timing and the existing myMonth race guard below was
+    // already working correctly (old cards gone in ~2ms, before the
+    // spinner even shows). Most likely perception, not a logic bug: the
+    // old cards vanish instantly and the new ones pop in abruptly, which
+    // reads as a flicker. Fading out before clearing (and back in once new
+    // content/empty-state is in place, below) makes the transition visibly
+    // intentional either way.
+    listEl.style.transition = 'opacity 150ms ease';
+    listEl.style.opacity = '0';
+    await new Promise(r => setTimeout(r, 150));
     listEl.innerHTML = '';
     emptyEl.classList.add('hidden');
     regionEmptyEl.classList.add('hidden');
@@ -3140,6 +3170,7 @@
           setMonthSectionVisible(false);
         } else {
           emptyEl.classList.remove('hidden');
+          listEl.style.opacity = '1';
         }
         return;
       }
@@ -3153,6 +3184,7 @@
         setMonthSectionVisible(false);
       } else {
         emptyEl.classList.remove('hidden');
+        listEl.style.opacity = '1';
       }
     }
   }
@@ -3171,6 +3203,7 @@
     const filtered = _monthDestinationsSelectedRegion === 'All'
       ? _monthDestinationsAll
       : _monthDestinationsAll.filter(d => d.region === _monthDestinationsSelectedRegion);
+    listEl.style.opacity = '1';
     if (!filtered.length) {
       listEl.innerHTML = '';
       regionEmptyEl.textContent = `No picks for ${_monthDestinationsSelectedRegion} in ${_monthDestinationsSelectedMonth} yet — try another continent or month.`;
@@ -3179,7 +3212,7 @@
     }
     regionEmptyEl.classList.add('hidden');
     listEl.innerHTML = filtered.map((d, i) => `
-      <div data-aos="fade-up" data-aos-delay="${i * 40}" class="bento-card bg-white rounded-2xl overflow-hidden relative flex-shrink-0 w-[220px] md:w-[240px]">
+      <div data-aos="fade-up" data-aos-delay="${i * 40}" onclick="startBuildTrip('${d.name.replace(/'/g, "\\'")}')" class="btn-interactive cursor-pointer bento-card bg-white rounded-2xl overflow-hidden relative flex-shrink-0 w-[220px] md:w-[240px]">
         <div class="w-full h-[120px] flex-shrink-0 relative">
           ${d.photo_url
             ? `<img src="${escapeHtml(d.photo_url)}" alt="${escapeHtml(d.name)}" class="w-full h-full object-cover" loading="lazy">`
@@ -4027,7 +4060,6 @@
             <a href="${expediaHref}" onclick="trackAffiliateClick('${videoId}', 'expedia')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive flex items-center justify-between h-11 px-3.5 text-xs"><span>via Expedia</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-[#6D28D9]"></i></a>
           </div>
         </div>
-        <a href="https://www.airbnb.com/s/${encodeURIComponent(primaryQuery)}/homes" onclick="trackAffiliateClick('${videoId}', 'airbnb')" target="_blank" class="btn-outline-interactive w-full h-[36px] flex items-center justify-center gap-1.5 bg-gray-50 text-[11px] font-medium text-gray-700 rounded-xl"><i data-lucide="home" class="w-3.5 h-3.5"></i>Airbnb</a>
         ${showHotelReplaceLink ? `
         <button type="button" onclick="openHotelReplaceSearch()" class="btn-outline-interactive w-full h-[36px] flex items-center justify-center gap-1.5 mt-2.5 border border-dashed border-gray-300 text-[11px] font-medium text-[#6D28D9] rounded-xl">
           <i data-lucide="search" class="w-3.5 h-3.5"></i>${isDescriptionNotName ? 'Booked a hotel already?' : 'Booked a different hotel?'} Search for it
@@ -5257,6 +5289,30 @@
       el.textContent = frames[i];
     }, 700);
   }
+  // Gerry's "attractions are loading 4 minutes" report (Item 14): the
+  // backend fix (parallelized per-activity-type search + curation payload
+  // cap) addresses the actual cause, but a static "Finding great places…"
+  // label for anywhere up to tens of seconds still reads as frozen/broken.
+  // This swaps the label through a few honest stages on a timer so the
+  // traveler sees progress even during a slow request, without needing any
+  // real progress signal from the backend (there isn't one to poll).
+  const BUILD_TRIP_LOADING_STAGES = [
+    { text: 'Searching nearby places…', atMs: 0 },
+    { text: 'Narrowing down the best picks…', atMs: 4000 },
+    { text: 'Almost ready…', atMs: 14000 },
+  ];
+  function startBuildTripStageProgress() {
+    const el = document.getElementById('build-trip-loading-stage');
+    if (!el) return null;
+    el.textContent = BUILD_TRIP_LOADING_STAGES[0].text;
+    const timeouts = BUILD_TRIP_LOADING_STAGES.slice(1).map(stage =>
+      setTimeout(() => { el.textContent = stage.text; }, stage.atMs)
+    );
+    return () => {
+      timeouts.forEach(clearTimeout);
+      el.textContent = BUILD_TRIP_LOADING_STAGES[0].text;
+    };
+  }
   // Switches which of the magicbox screen's panels is visible — the form,
   // the loading state, a successful result, or one of the three error
   // states below. Replaces the old pattern of toggling 'hidden' on two
@@ -5714,6 +5770,8 @@
     window._buildTripLoadingFactInterval = startBuildTripFactRotation('build-trip-loading-fun-fact-text');
     if (window._buildTripLoadingGlobeInterval) clearInterval(window._buildTripLoadingGlobeInterval);
     window._buildTripLoadingGlobeInterval = startGlobeSpin('build-trip-loading-globe');
+    if (window._buildTripStageStop) { window._buildTripStageStop(); window._buildTripStageStop = null; }
+    window._buildTripStageStop = startBuildTripStageProgress();
     try {
       const res = await fetch(`${BACKEND_URL}/trip/candidates`, {
         method: 'POST',
@@ -5741,6 +5799,7 @@
     } catch (err) {
       if (window._buildTripLoadingFactInterval) { clearInterval(window._buildTripLoadingFactInterval); window._buildTripLoadingFactInterval = null; }
       if (window._buildTripLoadingGlobeInterval) { clearInterval(window._buildTripLoadingGlobeInterval); window._buildTripLoadingGlobeInterval = null; }
+      if (window._buildTripStageStop) { window._buildTripStageStop(); window._buildTripStageStop = null; }
       document.getElementById('build-trip-candidates-loading').classList.add('hidden');
       showBuildTripStep(3);
       showTripErrorModal(() => { showBuildTripStep(4); loadBuildTripCandidates(); });
@@ -5828,6 +5887,7 @@
     document.getElementById('build-trip-candidates-loading').classList.add('hidden');
     if (window._buildTripLoadingFactInterval) { clearInterval(window._buildTripLoadingFactInterval); window._buildTripLoadingFactInterval = null; }
     if (window._buildTripLoadingGlobeInterval) { clearInterval(window._buildTripLoadingGlobeInterval); window._buildTripLoadingGlobeInterval = null; }
+    if (window._buildTripStageStop) { window._buildTripStageStop(); window._buildTripStageStop = null; }
     const count = renderBuildTripCandidateGroup('attraction', 'build-trip-attractions-items');
     document.getElementById('build-trip-attractions-empty').classList.toggle('hidden', count > 0);
     document.getElementById('build-trip-attractions-list').classList.toggle('hidden', count === 0);
@@ -5929,6 +5989,12 @@
     const count = _buildTripState.selected.size;
     const label = count ? `${count} selected` : 'Select at least one place';
     document.querySelectorAll('.build-trip-selected-count').forEach(el => { el.textContent = label; });
+    const step4Subtitle = document.getElementById('build-trip-step4-subtitle');
+    if (step4Subtitle) {
+      step4Subtitle.textContent = count
+        ? `Tap the ones you want to include — you've picked ${count} place${count !== 1 ? 's' : ''} so far.`
+        : "Tap the ones you want to include — nothing's picked yet.";
+    }
     const continueBtn = document.getElementById('build-trip-activities-continue-btn');
     if (continueBtn) {
       continueBtn.disabled = count === 0;

@@ -17,9 +17,11 @@ Run locally:
 """
 
 import json
+import math
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import requests
@@ -229,7 +231,7 @@ def _is_unknown_destination(destination: str | None) -> bool:
 
 # ── Main extraction endpoint ──────────────────────────────────────────────────
 
-async def _run_generation_pipeline(
+def _run_generation_pipeline(
     url: str, video_id: str, max_frames: int
 ) -> tuple[Itinerary, dict, str, list]:
     """
@@ -250,6 +252,22 @@ async def _run_generation_pipeline(
     silently no-ops if that row isn't saved yet, so this function leaves
     both steps to its caller in the original order instead of risking a
     quality-check result that quietly never gets stored.
+
+    Fix 1 (Dec 2026, Gerry's "server freezes for ~92s during Magic Box
+    generation" report): this was `async def` with zero real `await`s
+    inside it (every actual blocking call here — requests, subprocess,
+    OpenCV, the synchronous Anthropic SDK — is plain sync code), so it ran
+    directly on uvicorn's single asyncio event loop thread and froze EVERY
+    other request (even unrelated plain `def` routes, since Starlette
+    needs the event loop free to even dispatch those to its thread pool).
+    Every other route in this file is already plain `def` (confirmed via
+    grep) — this generation chain was the one inconsistency. Made a plain
+    `def` instead: FastAPI/Starlette automatically runs a sync `def` route
+    in a worker thread via run_in_threadpool, so the event loop stays free
+    for /routes, /site-settings, /destinations/by-month, etc. the whole
+    time generation is running. Safe because database._conn() already
+    opens sqlite3 with check_same_thread=False, so concurrent access from
+    multiple threads was already supported.
     """
     # ── Layer 3: fetch metadata (fast, no download) ───────────────────────────
     # Slideshow (/photo/) posts can't go through yt-dlp at all — it has no
@@ -546,7 +564,7 @@ def _finish_regeneration(video_id: str, itinerary: Itinerary, pipeline_version: 
     return "applied"
 
 
-async def _auto_regenerate_stale_route(video_id: str, url: str, max_frames: int):
+def _auto_regenerate_stale_route(video_id: str, url: str, max_frames: int):
     """
     Task 15 cache-versioning (Gerry's Nov 2026 feedback, point 2 — narrowed
     2026-11-24): runs via FastAPI's BackgroundTasks AFTER a stale-pipeline-
@@ -571,7 +589,7 @@ async def _auto_regenerate_stale_route(video_id: str, url: str, max_frames: int)
     _auto_regenerating_video_ids.add(video_id)
     try:
         print(f"[AutoRegenerate] {video_id} — stale pipeline_version, regenerating in background")
-        itinerary, meta, ai_price_category, ai_tags = await _run_generation_pipeline(
+        itinerary, meta, ai_price_category, ai_tags = _run_generation_pipeline(
             url, video_id, max_frames
         )
         qc_result = None
@@ -594,7 +612,7 @@ async def _auto_regenerate_stale_route(video_id: str, url: str, max_frames: int)
 
 
 @app.post("/extract", response_model=ExtractResponse)
-async def extract(req: ExtractRequest, background_tasks: BackgroundTasks):
+def extract(req: ExtractRequest, background_tasks: BackgroundTasks):
     url = req.url.strip()
     if not url.startswith("http"):
         raise HTTPException(400, "Invalid URL — must start with http or https")
@@ -678,7 +696,7 @@ async def extract(req: ExtractRequest, background_tasks: BackgroundTasks):
         )
     print(f"[Cache MISS] {video_id} not in database — proceeding to AI pipeline")
 
-    itinerary, meta, ai_price_category, ai_tags = await _run_generation_pipeline(
+    itinerary, meta, ai_price_category, ai_tags = _run_generation_pipeline(
         url, video_id, req.max_frames
     )
 
@@ -819,21 +837,43 @@ def get_trip_candidates(req: TripCandidatesRequest):
     # tightened (max ~15 words, was unconstrained) as a real but modest
     # latency win — a bigger reduction would need either fewer output
     # fields per candidate or a streaming/progressive-display rework.
+    # Root cause of Gerry's "attractions take 4 minutes" report (confirmed
+    # live, 2026-12-05): "Mix of Everything" selects every activity type, so
+    # this used to run 1 broad search + up to 8 per-activity-type Text
+    # Search calls SEQUENTIALLY (each ~0.6-1s, but real-world latency spikes
+    # pushed the total well past that), then handed ALL of it — unbounded,
+    # sometimes 60-140 raw candidates — to a single AI curation call, whose
+    # cost scales with input size. Fix is two independent changes: (1) run
+    # the per-activity-type searches in parallel (ThreadPoolExecutor) since
+    # they're independent network calls with no shared state, and (2) cap
+    # what goes into the one curation call to the top _CURATION_PAYLOAD_CAP
+    # candidates by prominence (rating-weighted by review count, so a
+    # handful of 5-star/1-review places can't crowd out well-reviewed ones)
+    # — the curation pass was never meant to rank a 100+ item list, just
+    # polish an already-reasonable one.
     _t_places_start = time.time()
     raw_places = search_attractions_broad(city)
     for p in raw_places:
         p["_section"] = "attraction"
-    for activity_type in activity_types:
-        activity_places = search_activities_by_type(city, activity_type)
-        for p in activity_places:
-            p["_section"] = "activity"
-        raw_places += activity_places
+    if activity_types:
+        with ThreadPoolExecutor(max_workers=len(activity_types)) as pool:
+            results = pool.map(lambda t: search_activities_by_type(city, t), activity_types)
+        for activity_type, activity_places in zip(activity_types, results):
+            for p in activity_places:
+                p["_section"] = "activity"
+            raw_places += activity_places
     _t_places_done = time.time()
     # Order-preserving/first-occurrence-wins — a place found by both the
     # attraction search (appended first) and an activity search correctly
     # keeps its "attraction" tag.
     raw_places = dedupe_places(raw_places)
     fitted = [p for p in raw_places if trip_place_is_open(p) and fits_budget(p, budget)]
+    _CURATION_PAYLOAD_CAP = 60
+    if len(fitted) > _CURATION_PAYLOAD_CAP:
+        fitted.sort(key=lambda p: p.get("rating", 0) * math.log(p.get("userRatingCount", 0) + 1), reverse=True)
+        print(f"[TripBuilder] {city}/{budget}: {len(fitted)} fit budget, capping to top "
+              f"{_CURATION_PAYLOAD_CAP} by prominence before AI curation")
+        fitted = fitted[:_CURATION_PAYLOAD_CAP]
     curated, cost_usd = curate_candidates(city, fitted)
     _t_curation_done = time.time()
     print(f"[TripBuilder] {city}/{budget}: {len(raw_places)} raw (deduped across "
@@ -1341,7 +1381,7 @@ def verify_admin_secret(x_admin_secret: str = Header(None, alias="X-Admin-Secret
 
 
 @app.post("/admin/regenerate/{video_id}", dependencies=[Depends(verify_admin_secret)])
-async def admin_regenerate(video_id: str, max_frames: int = 8):
+def admin_regenerate(video_id: str, max_frames: int = 8):
     """
     "Generate again" (Task 15, Nov 2026) — admin panel button. Re-runs the
     full paid pipeline on an existing route's ORIGINAL source video: fixes a
@@ -1375,7 +1415,7 @@ async def admin_regenerate(video_id: str, max_frames: int = 8):
     url = existing.source_url
     print(f"[Regenerate] {video_id} ({existing.destination}) — admin-triggered, bypassing cache")
 
-    itinerary, meta, ai_price_category, ai_tags = await _run_generation_pipeline(
+    itinerary, meta, ai_price_category, ai_tags = _run_generation_pipeline(
         url, video_id, max_frames
     )
 
@@ -2656,6 +2696,30 @@ def admin_hide(video_id: str):
     if not database.set_status(video_id, "pending"):
         raise HTTPException(404, "Route not found")
     return {"status": "ok", "video_id": video_id, "new_status": "pending"}
+
+
+@app.post("/admin/make-private/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_make_private(video_id: str):
+    """
+    Fix 4 (Dec 2026) — the admin panel's "Private" toggle, switched on.
+    Independent of status/approve-reject: a private route stays reachable
+    only via its own direct link (GET /itinerary/{video_id}, GET
+    /trip/{slug} — neither filters on this) but disappears from the
+    public library and search (GET /routes, via
+    database.list_public_approved) and gets a noindex tag server-side
+    (see middleware.js) for any visit via a direct ?route= link.
+    """
+    if not database.set_route_privacy(video_id, True):
+        raise HTTPException(404, "Route not found")
+    return {"status": "ok", "video_id": video_id, "is_private": True}
+
+
+@app.post("/admin/make-public/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_make_public(video_id: str):
+    """Fix 4 (Dec 2026) — the admin panel's "Private" toggle, switched off."""
+    if not database.set_route_privacy(video_id, False):
+        raise HTTPException(404, "Route not found")
+    return {"status": "ok", "video_id": video_id, "is_private": False}
 
 
 @app.put("/admin/meta/{video_id}", dependencies=[Depends(verify_admin_secret)])

@@ -5570,6 +5570,25 @@
       selectedAttractions: [],
       previewItinerary: null, slug: null,
     };
+    // Real bug this fixes (Gerry, Dec 2026 — "Rome preview opened under
+    // Porto's id"): starting the wizard never touched the address bar, so
+    // a stale ?route=<id> or ?trip=<slug> left over from whatever route
+    // the visitor viewed right before this stays in the URL through the
+    // entire wizard AND the unsaved preview (pushRouteHistoryState
+    // deliberately leaves the URL alone with no urlParam — see its own
+    // comment — since an unsaved build has no real id of its own yet).
+    // Harmless for the in-app Share button itself (that same function
+    // hides it until a real urlParam exists), but a visitor who reloads,
+    // or just copies the address bar, mid-build/preview lands back on
+    // that OLD unrelated route instead of their new one. Same
+    // strip-route/trip-from-query pattern used when a shared link turns
+    // out to be dead (see its comment above) — replaceState, not
+    // pushState: this corrects the current entry, it doesn't add one.
+    const cleanBuildTripParams = new URLSearchParams(location.search);
+    cleanBuildTripParams.delete('route');
+    cleanBuildTripParams.delete('trip');
+    const cleanBuildTripQuery = cleanBuildTripParams.toString();
+    history.replaceState({ screen: 'build-trip' }, '', location.pathname + (cleanBuildTripQuery ? '?' + cleanBuildTripQuery : ''));
     const destInput = document.getElementById('bt-destination');
     if (destInput) destInput.value = prefillDestination || '';
     showBuildTripStep(1);

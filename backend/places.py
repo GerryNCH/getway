@@ -88,7 +88,7 @@ def _build_photo_media_url(photo_name: str, max_width: int = 1600) -> str:
     )
 
 
-def _cache_photo_to_volume(media_url: str) -> str:
+def _cache_photo_to_volume(media_url: str, _retries: int = 2) -> str:
     """
     Downloads a Google Places photo's actual bytes right now and saves them
     onto our own persistent Volume (see IMAGES_DIR above) — the same one
@@ -107,47 +107,102 @@ def _cache_photo_to_volume(media_url: str) -> str:
     hard error — see POST /admin/backfill-stop-photos in main.py for
     re-fixing those). This stops it from happening to any NEW route.
 
-    Returns "" on any failure (network hiccup, unexpected content-type,
-    disk write error) so the caller can fall back to the raw — still
-    works right now, just not forever — Google URL instead of losing the
-    photo outright.
+    Dec 2026 security fix (Gerry — confirmed live, a route's raw Google
+    photo URL with the API key visible in it, key ending "...6E2M", was
+    loading directly in a visitor's browser): this used to fall back to
+    the raw media_url (which has the key baked into its query string) on
+    any failure here. That URL then got stored in the database and
+    reloaded by EVERY future visitor's browser, hitting Google with our
+    key on every single page view, forever — not just once. Now retries
+    _retries times (a transient network hiccup is the common case, not a
+    real/permanent failure) before giving up, and on a real failure
+    returns "" — never the key-bearing URL. The caller
+    (_build_photo_url) and every caller above IT already treats "" as
+    "no Places photo available" and falls back to Unsplash or an empty
+    photo_url, exactly as if Places had never had a photo for this place
+    at all — and critically, an empty photo_url is never written into
+    stop_cache (see upsert_stop_cache's own guard), so the NEXT
+    generation that needs this exact stop tries Google fresh again
+    instead of being stuck replaying today's failure forever.
     """
-    try:
-        resp = requests.get(media_url, timeout=10)
-        if resp.status_code != 200 or not resp.content:
+    for attempt in range(_retries):
+        is_last_attempt = attempt == _retries - 1
+        try:
+            resp = requests.get(media_url, timeout=10)
+            if resp.status_code != 200 or not resp.content:
+                if not is_last_attempt:
+                    time.sleep(0.6)
+                    continue
+                return ""
+            content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            extension = _PLACE_PHOTO_CONTENT_TYPES.get(content_type)
+            if not extension:
+                return ""
+            filename = f"places_{uuid.uuid4().hex}{extension}"
+            (IMAGES_DIR / filename).write_bytes(resp.content)
+            return f"{BACKEND_BASE_URL}/uploads/{filename}"
+        except (requests.RequestException, OSError) as e:
+            if not is_last_attempt:
+                time.sleep(0.6)
+                continue
+            print(f"[Places] Photo cache-to-volume failed after {_retries} attempt(s) — NOT falling back to "
+                  f"the raw Google URL (that would leak the API key to every future visitor): {e}")
             return ""
-        content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-        extension = _PLACE_PHOTO_CONTENT_TYPES.get(content_type)
-        if not extension:
-            return ""
-        filename = f"places_{uuid.uuid4().hex}{extension}"
-        (IMAGES_DIR / filename).write_bytes(resp.content)
-        return f"{BACKEND_BASE_URL}/uploads/{filename}"
-    except (requests.RequestException, OSError) as e:
-        print(f"[Places] Photo cache-to-volume failed (falling back to the raw Google URL): {e}")
-        return ""
+    return ""
 
 
 def _build_photo_url(photo_name: str, max_width: int = 1600) -> str:
+    """
+    Returns our own permanent /uploads/... URL for this Places photo, or
+    "" — NEVER the raw places.googleapis.com media URL (see
+    _cache_photo_to_volume's docstring for why that was a live API-key
+    leak). "" covers both "there's no photo to fetch" and "Google had one
+    but we couldn't download/cache it" — callers already treat either
+    case the same way (fall back to Unsplash, or leave photo_url empty).
+    """
     if not photo_name:
         return ""
     media_url = _build_photo_media_url(photo_name, max_width)
-    return _cache_photo_to_volume(media_url) or media_url
+    return _cache_photo_to_volume(media_url)
+
+
+def best_photo_name(photos: list[dict]) -> str:
+    """
+    Picks the best available photo (widest landscape shot, falling back to
+    widest overall) from a raw Places `photos` array and returns its
+    Places `name` token, or "" if the array is empty — the "which photo"
+    decision, split out from photo_url_from_places_photos below so a
+    caller can make this decision now, at zero extra Places cost (the
+    photos array is already part of a Text Search result we have in
+    hand), while DEFERRING the actual download+cache (_build_photo_url —
+    the part that spends/risks something) until it's actually needed.
+
+    Dec 2026 (Gerry's Google Places cost report): this is what lets Build
+    Your Own Trip's candidate picker show every surviving candidate
+    without fetching a real Google photo for each one — see
+    trip_builder._place_to_candidate_dict, which stores this token as
+    photo_ref and leaves photo_url empty; main.py's build_trip() resolves
+    the real photo later, only for whichever candidates the traveler
+    actually picks.
+    """
+    if not photos:
+        return ""
+    landscape = [p for p in photos if p.get("widthPx", 0) > p.get("heightPx", 0)]
+    best = max(landscape or photos, key=lambda p: p.get("widthPx", 0))
+    return best.get("name", "")
 
 
 def photo_url_from_places_photos(photos: list[dict], max_width: int = 800) -> str:
     """
     Picks the best available photo (widest landscape shot, falling back to
     widest overall) from a raw Places `photos` array and returns its URL,
-    or "" if the array is empty. Shared by trip_builder.py's candidate and
-    hotel result conversion — both need this exact same "pick one good
-    photo" logic.
+    or "" if the array is empty. Shared by trip_builder.py's hotel result
+    conversion (candidate conversion defers this — see best_photo_name
+    above) — both need this exact same "pick one good photo, then
+    resolve it" logic.
     """
-    if not photos:
-        return ""
-    landscape = [p for p in photos if p.get("widthPx", 0) > p.get("heightPx", 0)]
-    best = max(landscape or photos, key=lambda p: p.get("widthPx", 0))
-    return _build_photo_url(best.get("name", ""), max_width)
+    name = best_photo_name(photos)
+    return _build_photo_url(name, max_width) if name else ""
 
 
 def _search_places(query: str, max_results: int = 1, _retries: int = 2) -> list[dict]:

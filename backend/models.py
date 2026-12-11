@@ -415,6 +415,17 @@ class TripCandidate(BaseModel):
                     # as Stop.category; never "hotel" (hotels are handled
                     # separately, by locked logic — see trip_builder.py).
     photo_url: str = ""
+    photo_ref: str = ""  # Places photo `name` token, captured for free at
+                           # candidate-listing time (places.best_photo_name)
+                           # when photo_url is left empty on purpose — Dec
+                           # 2026 cost fix: the picker shows every surviving
+                           # candidate, so we no longer download a real
+                           # Google photo for each one here. main.py's
+                           # build_trip() resolves photo_url from this ref,
+                           # ONLY for whichever candidates the traveler
+                           # actually selects. Round-trips unchanged through
+                           # TripBuildRequest.selected_attractions since
+                           # that's the same TripCandidate model.
     rating: float = 0.0
     user_rating_count: int = 0
     price_level: str = ""  # Google's raw Places priceLevel enum, e.g.

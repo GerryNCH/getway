@@ -58,7 +58,7 @@ import re
 import statistics
 
 import anthropic
-from places import photo_url_from_places_photos, best_fresh_unsplash_photo, _facts_from_place, _is_free_by_type
+from places import photo_url_from_places_photos, best_photo_name, best_fresh_unsplash_photo, _facts_from_place, _is_free_by_type
 from ai_analyzer import _booking_affiliate_url, _expedia_affiliate_url
 
 _client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
@@ -188,7 +188,20 @@ def _place_to_candidate_dict(place: dict, description: str = "", category: str =
     fallback path (no AI judgment available then).
     """
     loc = place.get("location") or {}
-    photo_url = photo_url_from_places_photos(place.get("photos", []))
+    # Fix (Dec 2026, Gerry's Google Places cost report): the picker shows
+    # every candidate that survives AI curation, not just whichever ones
+    # the traveler ends up selecting — fetching a real Google photo for
+    # all of them here was the single biggest driver behind "Places API
+    # Place Details Photos" cost (confirmed on her Google Cloud bill:
+    # 16,112 photo fetches against only 6,074 Text Search calls, almost
+    # all of which stayed free). best_photo_name picks which Places photo
+    # this candidate has at ZERO extra cost (it's already in the Text
+    # Search result in hand) without downloading it; main.py's build_trip
+    # resolves the real photo_url later, via photo_ref, only for
+    # whichever candidates the traveler actually picks (plus the hotel,
+    # which was already resolved just once, unchanged).
+    photo_ref = best_photo_name(place.get("photos", []))
+    photo_url = ""
     name = place.get("displayName", {}).get("text", "")
     # Task 8: place_type/address/area_label/opening_hours_weekly (plus
     # rating/user_rating_count/price_level, which this dict already had)
@@ -201,6 +214,7 @@ def _place_to_candidate_dict(place: dict, description: str = "", category: str =
         "description": description or name,
         "category": category,
         "photo_url": photo_url,
+        "photo_ref": photo_ref,
         "rating": facts["rating"],
         "user_rating_count": facts["user_rating_count"],
         "price_level": facts["price_level"],

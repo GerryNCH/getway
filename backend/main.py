@@ -73,7 +73,7 @@ from places import (
     search_hotels_near, _get_destination_gallery_unsplash, search_activities_by_type,
     _ACTIVITY_TYPE_QUERY_TERMS, search_places_freetext, get_car_rental_photo_unsplash,
     backfill_stop_facts, apply_cached_stop_facts, destination_search_city,
-    backfill_destination_country, resolve_gyg_location,
+    backfill_destination_country, resolve_gyg_location, _build_photo_url,
 )
 from trip_builder import (
     is_open as trip_place_is_open, fits_budget, curate_candidates,
@@ -1140,6 +1140,35 @@ def build_trip(req: TripBuildRequest):
 
     selected_dicts = [a.model_dump() for a in req.selected_attractions]
 
+    # Fix (Dec 2026, Gerry's Google Places cost report): the "Pick your
+    # attractions" screen (/trip/candidates) no longer downloads a Google
+    # photo for every candidate it shows — it only captures each one's
+    # photo_ref (places.best_photo_name) for free. NOW, once we know which
+    # attractions the traveler actually kept, is the first point a real
+    # Google photo download is worth paying for — and only for THESE.
+    # stop_cache first (shared with the video-generation pipeline — a
+    # fresh download here also becomes instantly reusable there, and vice
+    # versa), then resolve from Places only on a cache miss.
+    stop_cache_city = destination_search_city(city) or city
+    for a in selected_dicts:
+        photo_ref = a.pop("photo_ref", "")
+        if a.get("photo_url"):
+            continue  # already has one (e.g. re-selected after an earlier build)
+        cached_stop = database.get_cached_stop(stop_cache_city, a.get("name", ""))
+        if cached_stop and cached_stop.get("photo_url"):
+            a["photo_url"] = cached_stop["photo_url"]
+            continue
+        if photo_ref:
+            resolved_url = _build_photo_url(photo_ref)
+            if resolved_url:
+                a["photo_url"] = resolved_url
+                # upsert_stop_cache no-ops on an empty photo_url by design,
+                # so a failed resolution (resolved_url == "") is simply
+                # never cached here — the next build for this same stop
+                # tries Places fresh again instead of being stuck replaying
+                # today's failure (see places._cache_photo_to_volume).
+                database.upsert_stop_cache(stop_cache_city, a.get("name", ""), resolved_url)
+
     # Hotel: anchored to DAY 1's specific cluster, not the whole trip's
     # centroid. Real bug this fixes: assemble_days always places the hotel
     # in Day 1 (matching the same convention ai_analyzer.py's video-
@@ -1512,7 +1541,7 @@ def clear_unknown_routes():
 
 
 @app.get("/admin/places-diagnostic", dependencies=[Depends(verify_admin_secret)])
-def places_diagnostic():
+def places_diagnostic(query: str = ""):
     """
     Reports why Google Places Text Search is failing, which every Places
     code path otherwise hides: each one returns a bare [] both when the
@@ -1526,12 +1555,25 @@ def places_diagnostic():
     the cause is unambiguous. Never returns the key itself — only whether
     one is present and its length, plus a defensive scrub of the response
     body in case Google ever echoes it back in an error message.
+
+    query (Dec 2026, Gerry's "China shows no attractions" report): lets
+    this test the SAME textQuery a real failure used (e.g. "top
+    attractions and things to do in China") instead of always falling
+    back to the stock Edinburgh probe — needed to tell apart "the key/
+    billing/quota is broken for everything" from "the key is fine, this
+    one destination's query just genuinely gets zero results from Google"
+    (a country-wide query is a real, separate possibility — Text Search
+    is tuned for a specific place, not an entire country, with no
+    locationBias/locationRestriction to narrow it). Still exactly one
+    Places call either way.
     """
     key = places_module.PLACES_API_KEY
+    text_query = query.strip() or "top attractions and things to do in Edinburgh"
     result: dict = {
         "key_present": bool(key),
         "key_length": len(key),
         "search_url": places_module.SEARCH_URL,
+        "text_query": text_query,
     }
     if not key:
         result["verdict"] = (
@@ -1543,7 +1585,7 @@ def places_diagnostic():
     try:
         resp = requests.post(
             places_module.SEARCH_URL,
-            json={"textQuery": "top attractions and things to do in Edinburgh", "maxResultCount": 1},
+            json={"textQuery": text_query, "maxResultCount": 1},
             headers={
                 "Content-Type": "application/json",
                 "X-Goog-Api-Key": key,
@@ -1559,7 +1601,7 @@ def places_diagnostic():
             result["verdict"] = (
                 "Places is answering normally — the key works and the failure is elsewhere."
                 if result["places_returned"]
-                else "HTTP 200 but zero places returned — check the field mask / query, not the key."
+                else "HTTP 200 but zero places returned for this exact query — check the query/destination, not the key."
             )
         else:
             result["verdict"] = (
@@ -2255,8 +2297,26 @@ def _unused_admin_backfill_activity_booking_urls_body():  # pragma: no cover —
     }
 
 
+@app.get("/admin/google-photo-leak-counts", dependencies=[Depends(verify_admin_secret)])
+def admin_google_photo_leak_counts():
+    """
+    Dec 2026 key-leak fix — read-only, ZERO Google Places calls (safe to
+    run even while Places billing is suspended on this account). Answers
+    Gerry's exact question after confirming the live leak (a route photo
+    URL with the API key visible, key ending "...6E2M"): how many records
+    across the database still contain a raw places.googleapis.com URL,
+    and therefore roughly how many photos the prepared-but-not-yet-run
+    extended /admin/backfill-stop-photos would need to re-download to
+    clean them up. See database.count_google_photo_url_exposure for the
+    exact counting logic/caveats (e.g. why trip_candidates_cache/
+    trip_hotel_cache rows are reported separately — they get deleted, not
+    re-downloaded).
+    """
+    return database.count_google_photo_url_exposure()
+
+
 @app.post("/admin/backfill-stop-photos", dependencies=[Depends(verify_admin_secret)])
-def admin_backfill_stop_photos(force: bool = False):
+def admin_backfill_stop_photos(force: bool = False, all_statuses: bool = False, dry_run: bool = True):
     """
     Re-resolves every stop photo that's still a raw places.googleapis.com
     URL and permanently caches it onto our own Volume (see
@@ -2269,12 +2329,73 @@ def admin_backfill_stop_photos(force: bool = False):
     gradient placeholder rather than a broken-image icon, which is why
     this reads as "missing" rather than erroring loudly).
 
-    Same shape/cost model as /admin/backfill-coordinates: one Places call
-    per stop actually re-resolved. force=True also re-checks routes whose
-    photos are already on our own /uploads/ (e.g. after a quality change);
-    default only touches the ones still pointing straight at Google.
+    Dec 2026 extension (Gerry's key-leak follow-up — a leaked URL bakes
+    PLACES_API_KEY straight into its query string, see
+    places._build_photo_media_url, so this is now a security fix, not
+    just a broken-photo fix):
+      - all_statuses=False (default, unchanged): only approved routes —
+        the original behaviour. all_statuses=True widens this to every
+        route status (private/pending/rejected too), since a leaked key
+        is exposed from ANY status whose preview/share link can be
+        opened, not just approved ones.
+      - Also now patches stop_cache directly for every stop it
+        successfully re-resolves (database.upsert_stop_cache) — the
+        table the OLD version of this endpoint never touched, which is
+        why a stop could keep re-leaking even after its route was
+        "fixed" (the next route to reuse that exact city+stop name would
+        silently pull the still-poisoned stop_cache row). A resolution
+        that fails writes nothing to stop_cache (upsert_stop_cache's own
+        no-op-on-empty-photo_url guard) — same "retry next time" design
+        as the new /trip/build candidate-photo resolution.
+      - dry_run=True is now the DEFAULT (same safety convention as
+        /admin/backfill-places-facts) — counts exactly what a real run
+        would do, with ZERO Google Places calls, zero cost, and zero
+        writes. Explicitly pass dry_run=False to actually spend quota and
+        write changes. Per Gerry (Dec 2026): Google Places is currently
+        suspended on this account (billing suspended) — do NOT pass
+        dry_run=False until she says billing/the key situation is
+        resolved; a real run would fail anyway while suspended.
+
+    Same shape/cost model as /admin/backfill-coordinates otherwise: one
+    Places call per stop actually re-resolved. force=True also re-checks
+    routes/stops whose photos are already on our own /uploads/ (e.g.
+    after a quality change); default only touches the ones still
+    pointing straight at Google.
     """
-    targets = database.list_approved_with_google_photo_urls(force=force)
+    lister = database.list_all_with_google_photo_urls if all_statuses else database.list_approved_with_google_photo_urls
+    targets = lister(force=force)
+
+    if dry_run:
+        # Zero-cost count: how many stops across these routes are still
+        # google-url (or, with force=True, how many would be re-checked),
+        # with NO Places call and NO write — just a report of what a real
+        # run (dry_run=False) would attempt.
+        routes_would_touch = 0
+        stops_would_attempt = 0
+        for row in targets:
+            itinerary = database.get_itinerary(row["video_id"])
+            if not itinerary:
+                continue
+            route_has_target = False
+            for day in itinerary.days:
+                for stop in day.stops:
+                    is_google_url = "places.googleapis.com" in (stop.photo_url or "")
+                    if force or is_google_url:
+                        stops_would_attempt += 1
+                        route_has_target = True
+            if route_has_target:
+                routes_would_touch += 1
+        return {
+            "status": "dry_run",
+            "all_statuses": all_statuses,
+            "force": force,
+            "routes_checked": len(targets),
+            "routes_would_update": routes_would_touch,
+            "stops_would_attempt": stops_would_attempt,
+            "approx_cost_usd_if_run": round(0.032 * stops_would_attempt, 4),
+            "note": "No Places calls made, nothing written. Pass dry_run=false to actually run this.",
+        }
+
     routes_updated = 0
     stops_fixed = 0
     unmatched: list[str] = []
@@ -2298,6 +2419,7 @@ def admin_backfill_stop_photos(force: bool = False):
                     stop.photo_url = photo_url
                     stops_fixed += 1
                     route_changed = True
+                    database.upsert_stop_cache(city, stop.name, photo_url)
                 elif is_google_url:
                     unmatched.append(f"{stop.name} ({itinerary.destination})")
 
@@ -2310,6 +2432,7 @@ def admin_backfill_stop_photos(force: bool = False):
 
     return {
         "status": "ok",
+        "all_statuses": all_statuses,
         "routes_checked": len(targets),
         "routes_updated": routes_updated,
         "stops_fixed": stops_fixed,

@@ -704,6 +704,40 @@ def init_db() -> None:
         # regeneration — it just no longer has a cache-clearing migration
         # attached to it.
 
+        # Migration 14 (Dec 2026, key-leak fix — Gerry confirmed live: a
+        # route's raw Google photo URL, with the API key visible in it, key
+        # ending "...6E2M", was loading directly in a visitor's browser).
+        # places._build_photo_url/_cache_photo_to_volume no longer ever
+        # return/store that raw URL (see places.py), but trip_candidates_cache
+        # and trip_hotel_cache rows written BEFORE that fix can still hold
+        # one baked into their JSON blob. Unlike itinerary stops or
+        # stop_cache (which the prepared, not-yet-run extended backfill
+        # re-resolves via Places — see /admin/backfill-stop-photos), these
+        # two tables are pure TTL caches of a search the frontend can always
+        # re-issue for free next time it's needed (candidates: re-curated
+        # from a fresh Text Search; hotel: re-picked from a fresh Nearby
+        # Search) — so the safe, zero-Google-cost fix is just to delete the
+        # poisoned rows outright, same precedent as migration 9 above (which
+        # already did a full, unconditional wipe of trip_candidates_cache
+        # for an unrelated Places-outage reason).
+        _CACHE_RESET_MIGRATION_14 = "clear_google_photo_urls_from_trip_caches_key_leak_fix"
+        already_applied_14 = conn.execute(
+            "SELECT 1 FROM _schema_migrations WHERE name = ?", (_CACHE_RESET_MIGRATION_14,)
+        ).fetchone()
+        if not already_applied_14:
+            cleared_candidates_14 = conn.execute(
+                "DELETE FROM trip_candidates_cache WHERE candidates_json LIKE '%places.googleapis.com%'"
+            ).rowcount
+            cleared_hotels_14 = conn.execute(
+                "DELETE FROM trip_hotel_cache WHERE hotel_json LIKE '%places.googleapis.com%'"
+            ).rowcount
+            conn.execute(
+                "INSERT INTO _schema_migrations (name, applied_at) VALUES (?, ?)",
+                (_CACHE_RESET_MIGRATION_14, datetime.utcnow().isoformat()),
+            )
+            print(f"[DB] One-time migration: cleared {cleared_candidates_14} trip_candidates_cache + "
+                  f"{cleared_hotels_14} trip_hotel_cache row(s) containing a raw Google photo URL (key-leak fix, v14)")
+
         # Migration (Nov 2026, decision 1 follow-up): homepage_visits
         # launched minutes earlier without a date dimension, so "total
         # visits today" wasn't answerable, and without a referrer-domain/
@@ -1275,6 +1309,97 @@ def list_approved_with_google_photo_urls(force: bool = False) -> list[dict]:
         if has_google_url:
             result.append({"video_id": r["video_id"], "destination": r["destination"]})
     return result
+
+
+def list_all_with_google_photo_urls(force: bool = False) -> list[dict]:
+    """
+    Dec 2026 key-leak fix — same as list_approved_with_google_photo_urls
+    above, but across EVERY route status (private/pending/rejected too,
+    not just approved). The Dec 2026 live leak (a route's raw Google
+    photo URL, with the API key visible in it, loading in a visitor's
+    browser) can happen on any status a route's preview/share link can be
+    opened from — approved is just the one status the OLD backfill
+    covered. force=True returns every route regardless, same convention
+    as the approved-only version.
+    """
+    with _conn() as conn:
+        rows = conn.execute("SELECT video_id, destination, status, days_json FROM itineraries").fetchall()
+    result = []
+    for r in rows:
+        if force:
+            result.append({"video_id": r["video_id"], "destination": r["destination"], "status": r["status"]})
+            continue
+        days = json.loads(r["days_json"])
+        has_google_url = any(
+            "places.googleapis.com" in (stop.get("photo_url") or "")
+            for day in days
+            for stop in day.get("stops", [])
+        )
+        if has_google_url:
+            result.append({"video_id": r["video_id"], "destination": r["destination"], "status": r["status"]})
+    return result
+
+
+def count_google_photo_url_exposure() -> dict:
+    """
+    Dec 2026 key-leak fix — read-only, ZERO Google Places cost. Answers
+    exactly what Gerry asked after confirming the live leak (a route
+    photo URL with the API key visible, key ending "...6E2M"): how many
+    records across the database still contain a raw places.googleapis.com
+    URL (which bakes PLACES_API_KEY into its query string — see
+    places._build_photo_media_url), and therefore how many photos the
+    (not-yet-run) extended backfill would need to re-download to clean
+    them up. Every count here is a pure SQL/string scan — no network
+    call, safe to run even while Google Places billing is suspended.
+    """
+    with _conn() as conn:
+        itinerary_rows = conn.execute("SELECT days_json FROM itineraries").fetchall()
+        stops_with_leak = 0
+        routes_with_leak = 0
+        for r in itinerary_rows:
+            days = json.loads(r["days_json"])
+            leaked_here = sum(
+                1
+                for day in days
+                for stop in day.get("stops", [])
+                if "places.googleapis.com" in (stop.get("photo_url") or "")
+            )
+            if leaked_here:
+                stops_with_leak += leaked_here
+                routes_with_leak += 1
+
+        stop_cache_leak = conn.execute(
+            "SELECT COUNT(*) FROM stop_cache WHERE photo_url LIKE '%places.googleapis.com%'"
+        ).fetchone()[0]
+        candidates_cache_leak = conn.execute(
+            "SELECT COUNT(*) FROM trip_candidates_cache WHERE candidates_json LIKE '%places.googleapis.com%'"
+        ).fetchone()[0]
+        hotel_cache_leak = conn.execute(
+            "SELECT COUNT(*) FROM trip_hotel_cache WHERE hotel_json LIKE '%places.googleapis.com%'"
+        ).fetchone()[0]
+
+    # The backfill only ever re-downloads ONE photo per *stop_cache* row
+    # (keyed by city+stop name — that's the shared, de-duplicated unit) and
+    # per *itinerary stop* that isn't already resolvable from stop_cache.
+    # trip_candidates_cache/trip_hotel_cache rows are never backfilled by a
+    # Places call — they're simply deleted (migration 14: a stale cache
+    # entry just gets recomputed, cheaply, the next time it's requested),
+    # so they're reported separately and are NOT added into
+    # approx_backfill_photo_downloads below.
+    return {
+        "routes_with_leaked_photo_url": routes_with_leak,
+        "stops_with_leaked_photo_url": stops_with_leak,
+        "stop_cache_rows_with_leaked_photo_url": stop_cache_leak,
+        "trip_candidates_cache_rows_with_leaked_photo_url": candidates_cache_leak,
+        "trip_hotel_cache_rows_with_leaked_photo_url": hotel_cache_leak,
+        "approx_backfill_photo_downloads": stops_with_leak,
+        "approx_backfill_cost_usd": round(0.032 * stops_with_leak, 4),
+        "note": (
+            "trip_candidates_cache/trip_hotel_cache rows are cleaned by plain "
+            "deletion (migration 14), not a Places re-download — their counts "
+            "above are informational only, not part of approx_backfill_photo_downloads."
+        ),
+    }
 
 
 # RETIRED (task 8, Oct 2026) — the six functions below (set_fun_fact

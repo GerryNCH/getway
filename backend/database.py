@@ -751,6 +751,69 @@ def init_db() -> None:
             print(f"[DB] One-time migration: cleared {cleared_candidates_14} trip_candidates_cache + "
                   f"{cleared_hotels_14} trip_hotel_cache row(s) containing a raw Google photo URL (key-leak fix, v14)")
 
+        # Migration 15 (Dec 2026, key-leak fix round 2 — Gerry, after
+        # running the extended POST /admin/backfill-stop-photos with
+        # all_statuses=true): that backfill re-resolved most stops, but
+        # left two gaps, both confirmed live via GET
+        # /admin/google-photo-leak-counts:
+        #   - stop_cache: the backfill only overwrites a stop_cache row on
+        #     a SUCCESSFUL re-resolution (see admin_backfill_stop_photos in
+        #     main.py — database.upsert_stop_cache is called only inside
+        #     the `if photo_url:` branch), so any row it never touched
+        #     stays poisoned. 38 such rows confirmed.
+        #   - itineraries.days_json: a stop whose re-resolution found no
+        #     Places match (`elif is_google_url: unmatched.append(...)`)
+        #     keeps its OLD raw photo_url untouched. 2 such stops across 2
+        #     routes confirmed.
+        # Gerry's fix, zero Google Places calls either way (safe even
+        # while Places billing is suspended):
+        #   - stop_cache: delete the 38 poisoned rows outright — the next
+        #     route that needs that exact city+stop name just re-resolves
+        #     fresh at generation time (one small, ordinary Places call
+        #     then, not a bulk backfill), same precedent as migration 14.
+        #   - itineraries: blank photo_url ("") directly in days_json for
+        #     the 2 still-leaking stops — identical in effect to a stop
+        #     whose photo was never found, so the frontend's existing
+        #     imgFallback (index.html) already shows the gradient
+        #     placeholder for it with no new frontend code.
+        _CACHE_RESET_MIGRATION_15 = "clear_stop_cache_and_blank_remaining_stop_photo_leaks_round2"
+        already_applied_15 = conn.execute(
+            "SELECT 1 FROM _schema_migrations WHERE name = ?", (_CACHE_RESET_MIGRATION_15,)
+        ).fetchone()
+        if not already_applied_15:
+            cleared_stop_cache_15 = conn.execute(
+                "DELETE FROM stop_cache WHERE photo_url LIKE '%places.googleapis.com%'"
+            ).rowcount
+
+            leak_rows_15 = conn.execute(
+                "SELECT video_id, days_json FROM itineraries WHERE days_json LIKE '%places.googleapis.com%'"
+            ).fetchall()
+            stops_blanked_15 = 0
+            routes_touched_15 = 0
+            for leak_row in leak_rows_15:
+                days = json.loads(leak_row["days_json"])
+                route_changed_15 = False
+                for day in days:
+                    for stop in day.get("stops", []):
+                        if "places.googleapis.com" in (stop.get("photo_url") or ""):
+                            stop["photo_url"] = ""
+                            stops_blanked_15 += 1
+                            route_changed_15 = True
+                if route_changed_15:
+                    conn.execute(
+                        "UPDATE itineraries SET days_json = ? WHERE video_id = ?",
+                        (json.dumps(days), leak_row["video_id"]),
+                    )
+                    routes_touched_15 += 1
+
+            conn.execute(
+                "INSERT INTO _schema_migrations (name, applied_at) VALUES (?, ?)",
+                (_CACHE_RESET_MIGRATION_15, datetime.utcnow().isoformat()),
+            )
+            print(f"[DB] One-time migration: deleted {cleared_stop_cache_15} stale stop_cache row(s) and "
+                  f"blanked {stops_blanked_15} stop photo(s) across {routes_touched_15} route(s) still "
+                  f"leaking the old Google Places key (key-leak fix round 2, v15)")
+
         # Migration (Nov 2026, decision 1 follow-up): homepage_visits
         # launched minutes earlier without a date dimension, so "total
         # visits today" wasn't answerable, and without a referrer-domain/

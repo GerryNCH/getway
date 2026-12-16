@@ -620,6 +620,7 @@ function buildCard(item, listType) {
         ${dupCount > 1 ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">Duplicate clip (${dupCount}×)</span>` : ""}
         ${item.pending_regeneration ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">🆕 New version pending</span>` : ""}
         ${item.is_private ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-gray-600 bg-gray-200 px-2 py-0.5 rounded-full">🔒 Private</span>` : ""}
+        ${item.creator_joined ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-violet-700 bg-violet-100 px-2 py-0.5 rounded-full">🤝 Creator joined</span>` : ""}
         <span class="qc-score-badge text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full hidden"></span>
       </div>
       <div class="text-[11px] text-gray-400 mt-0.5">
@@ -664,6 +665,14 @@ function buildCard(item, listType) {
       secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
     }
     secondary.appendChild(makePillBtn(item.is_private ? "Make public" : "Make private", "pill-gray", () => doTogglePrivacy(item.video_id, item.is_private), lockIconSvg()));
+    if (item.url) {
+      // Gated on item.url (has a source video), not item.creator_handle —
+      // a route like Vienna can have an EMPTY stored creator_handle but
+      // still show a derived @handle on the frontend (parsed straight
+      // from the TikTok URL, see index.html's tiktokHandleFromUrl), so
+      // the toggle must stay available for those too.
+      secondary.appendChild(makePillBtn(item.creator_joined ? "Creator joined ✓" : "Mark creator joined", "pill-gray", () => doToggleCreatorJoined(item.video_id, item.creator_joined)));
+    }
     secondary.appendChild(makePillBtn("Clear cache", "pill-gray", () => doClearCache(item.video_id), refreshIconSvg()));
   } else {
     secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
@@ -675,6 +684,14 @@ function buildCard(item, listType) {
       secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
     }
     secondary.appendChild(makePillBtn(item.is_private ? "Make public" : "Make private", "pill-gray", () => doTogglePrivacy(item.video_id, item.is_private), lockIconSvg()));
+    if (item.url) {
+      // Gated on item.url (has a source video), not item.creator_handle —
+      // a route like Vienna can have an EMPTY stored creator_handle but
+      // still show a derived @handle on the frontend (parsed straight
+      // from the TikTok URL, see index.html's tiktokHandleFromUrl), so
+      // the toggle must stay available for those too.
+      secondary.appendChild(makePillBtn(item.creator_joined ? "Creator joined ✓" : "Mark creator joined", "pill-gray", () => doToggleCreatorJoined(item.video_id, item.creator_joined)));
+    }
     secondary.appendChild(makePillBtn("Hide", "pill-gray", () => doHide(item.video_id), eyeOffIconSvg()));
     secondary.appendChild(makePillBtn("Clear cache", "pill-red solid", () => doClearCache(item.video_id), refreshIconSvg()));
   }
@@ -1214,6 +1231,17 @@ async function doHide(videoId) { try { await apiPost(`/admin/hide/${encodeURICom
 async function doTogglePrivacy(videoId, isPrivate) {
   try {
     await apiPost(`/admin/${isPrivate ? "make-public" : "make-private"}/${encodeURIComponent(videoId)}`);
+    loadTab(ACTIVE_TAB);
+  } catch (e) { alert("Error: " + e.message); }
+}
+// Phase 1 follow-up (Dec 2026, Gerry's consent requirement) — "Creator
+// joined" toggle: only once this is on does the route page say "Map
+// guide by @handle" instead of "Built by GetWay from @handle's video"
+// (see index.html's renderAiRoute). isJoined is the CURRENT state, so
+// this always calls whichever endpoint flips it.
+async function doToggleCreatorJoined(videoId, isJoined) {
+  try {
+    await apiPost(`/admin/${isJoined ? "unset-creator-joined" : "set-creator-joined"}/${encodeURIComponent(videoId)}`);
     loadTab(ACTIVE_TAB);
   } catch (e) { alert("Error: " + e.message); }
 }

@@ -798,8 +798,10 @@
     <div class="flex items-center gap-1.5 px-5 md:px-10"><i data-lucide="map-pin" class="w-3.5 h-3.5 text-gray-400"></i><div><span id="ai-route-stop-count" class="text-base md:text-xl font-bold">0</span> <span id="ai-route-stop-count-label" class="text-[10px] md:text-xs text-gray-500">stops</span></div></div>
     <div class="w-px h-7 bg-gray-200"></div>
     <div class="flex items-center gap-1.5 px-5 md:px-10"><i data-lucide="calendar-days" class="w-3.5 h-3.5 text-gray-400"></i><div><span id="ai-route-day-count" class="text-base md:text-xl font-bold">1</span> <span id="ai-route-duration-label" class="text-[10px] md:text-xs text-gray-500">day</span></div></div>
-    <div class="w-px h-7 bg-gray-200"></div>
-    <div class="flex items-center gap-1.5 px-5 md:px-10"><i data-lucide="sparkles" class="w-3.5 h-3.5 text-gray-400"></i><div class="text-[10px] md:text-xs text-gray-500">AI generated</div></div>
+    <!-- "AI generated" badge removed (Gerry, Dec 2026 Phase 1 page
+         redesign) — the route page should read as a creator's map guide,
+         not an AI-generated artifact; see the new "Map guide by @handle"
+         byline above and the footer disclosure text below instead. -->
   </div>
   <!-- Destination + route summary -->
   <div id="ai-route-summary-wrap" class="hidden px-6 md:px-14 lg:px-24 pt-6 md:pt-8">
@@ -871,13 +873,6 @@
       </div>
     </div>
   </div>
-  <!-- "Travel essentials" reminder panel — swapped in over #ai-route-days
-       when that filter chip is active (see filterAiStops). NOT another
-       stop category (it holds no .ai-stop-card elements to filter by) —
-       a shortcut list of the same visa/flights/transfer/map/insurance
-       banners that already live further down the page, so nothing here
-       replaces them, it just recaps them in one place up top. -->
-  <div id="ai-route-essentials-panel" class="hidden px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-10 md:mb-14"></div>
   <!-- Route Map view — collapsed behind a toggle button by default (only
        expands if the person actually wants to see it), day tabs + Leaflet
        map with numbered stops. The toggle button itself only appears when
@@ -907,48 +902,50 @@
     <div id="ai-route-map" class="w-full h-[340px] md:h-[440px] rounded-[26px] overflow-hidden bento-card"></div>
     <div id="ai-map-stop-list" class="mt-4 space-y-1.5"></div>
   </div>
-  <!-- Always-shown hotel booking banner — independent of whether the AI
-       found a "hotel" stop in the video itself, so every route earns a
-       shot at affiliate commission. -->
-  <div id="ai-route-hotels-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-8 md:mb-10"></div>
-  <!-- "Find flights" banner — right under the hotel banner, on every
-       route. Admin-toggleable, see isAffiliateSectionEnabled('flights'). -->
-  <div id="ai-route-flights-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-8 md:mb-10"></div>
-  <!-- City pass (GoCity) — grouped with the hotel/flights banners as a
-       "sort this out before you go" trip-prep item; trip-wide, not
-       day-specific. Admin-toggleable, see isAffiliateSectionEnabled('gocity'). -->
-  <div id="ai-route-gocity-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-8 md:mb-10"></div>
-  <!-- "Do I need a visa?" banner — Oct 23 sprint item 12: used to sit right
-       at the very top (just under the destination summary, before the
-       gallery/map), reading as more urgent/prominent than it should —
-       moved down here with the other "sort this out before you go"
-       trip-prep banners (hotels/flights/GoCity above), last in that group
-       since it's the one that isn't a spend-money booking link. Admin-
-       toggleable, see isAffiliateSectionEnabled('visa'); destination filled
-       in automatically. -->
-  <div id="ai-route-visa-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-8 md:mb-10"></div>
-  <!-- Days + stops rendered here (the Day 1 / arrival-day group also gets
-       an airport transfer banner injected inline — see renderAiRoute). -->
+  <!-- Days + stops rendered here. The hotel/car-rental/flights/gocity
+       banners and the airport-transfer banner that used to sit here and
+       inside Day 1's own stop list now live in "Travel essentials" above
+       instead (Dec 2026 Phase 1 page redesign) — see
+       ai-route-essentials-panel / renderTravelEssentials. -->
   <div id="ai-route-days" class="px-5 md:px-14 lg:px-24 pb-16 md:pb-24 max-w-4xl mx-auto"></div>
-  <!-- "If you liked this, you'll love X" — 2-3 OTHER published routes with
-       a similar vibe (shared tags/budget tier), computed client-side
-       against the already-loaded ROUTES list — no new backend endpoint.
-       Hidden entirely (not just "no results" text) when fewer than 2
-       genuinely similar routes exist — see renderCrossRecommendations. -->
+  <!-- "Travel essentials" — hotels, flights, city pass, and airport
+       transfer, ALL consolidated here (Dec 2026 Phase 1 page redesign,
+       Gerry: these no longer scatter as separate banners before/between
+       the days, and the transfer banner no longer sits inside Day 1's own
+       stop list). Moved to AFTER the days (Gerry, Dec 2026 follow-up —
+       was briefly above the days in this same redesign; this is a
+       pure DOM-position move, renderTravelEssentials itself is
+       unchanged). Built by renderTravelEssentials, called from
+       renderAiRoute — hidden entirely when none of the four apply (e.g. a
+       single-stop non-trip route with no supported city pass). "Do I need
+       a visa?" and "Travel insurance" are gone outright, not relocated —
+       see the removed buildVisaBannerHtml/buildInsuranceBannerHtml. The
+       "Travel essentials" filter chip above now just scrolls here (see
+       filterAiStops) instead of swapping away the day-by-day list, since
+       this is a permanent section, not a hidden recap. -->
+  <div id="ai-route-essentials-panel" class="hidden px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-10 md:mb-14"></div>
+  <!-- "If you liked this, you'll love X" — OTHER published routes by this
+       SAME creator only (Dec 2026 Phase 1 page redesign, Gerry — this
+       replaces the old shared-tags/continent/budget similarity scoring
+       entirely). Hidden entirely (not just "no results" text) when this
+       creator has no other published route — see renderCrossRecommendations. -->
   <div id="ai-route-cross-recs-section" class="hidden px-5 md:px-14 lg:px-24 pb-16 md:pb-24 max-w-4xl mx-auto"></div>
-  <!-- Travel insurance — small banner at the end of the route. Admin-
-       toggleable, see isAffiliateSectionEnabled('insurance'). -->
-  <div id="ai-route-insurance-banner" class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto mb-6 md:mb-8"></div>
   <!-- Affiliate + AI accuracy disclosure — required for FTC/EU transparency,
        kept deliberately understated per product decision: plain small text,
        no colored callout box, placed after all stops rather than above them. -->
   <div class="px-5 md:px-14 lg:px-24 max-w-4xl mx-auto pb-6 md:pb-8">
-    <p class="text-[10px] text-gray-400 leading-relaxed text-center">This itinerary was generated automatically from a public video using AI — please confirm hours, prices and availability before you travel. GetWay may earn a commission from bookings made through links on this page, at no extra cost to you. <a href="#" onclick="showScreen('terms'); return false;" class="underline">Learn more</a>.</p>
+    <p id="ai-route-footer-disclosure" class="text-[10px] text-gray-400 leading-relaxed text-center"></p>
   </div>
   <!-- ================== TikTok Comments (real — fetched via Apify) ================== -->
   <div id="ai-route-comments-section"></div>
-  <!-- ================== Community Reviews (real — backend-driven) ================== -->
-  <div id="ai-route-reviews-section"></div>
+  <!-- Community Reviews block removed entirely (Gerry, Dec 2026 Phase 1
+       page redesign): its copy implied real travelers had booked this
+       route through GetWay, which never happens — nobody books trips
+       through GetWay itself (the booking always goes through an affiliate
+       partner like Booking.com/GetYourGuide). initReviewsSection and the
+       review-form/grid functions are no longer called from anywhere on
+       this page; left in place (harmless, inert without this container)
+       rather than hunted down across the file for this pass. -->
   <footer class="bg-[#15171A] text-white mt-4">
     <div class="max-w-6xl mx-auto px-6 md:px-14 py-10 flex flex-col md:flex-row items-center justify-between gap-4">
       <div class="font-serif-display text-xl">GetWay<span class="text-[#C4B5FD]">.</span></div>
@@ -1514,23 +1511,16 @@
     return String(n);
   }
   // ── Always-shown hotels banner (guaranteed affiliate opportunity) ───────
-  // Shows a "Hotels in {destination}" card at the top of every AI-generated
-  // route, regardless of whether the source video actually featured a
-  // hotel — so every route has a shot at Booking.com commission, not just
-  // the ones where the AI found a specific named hotel stop. Styled to
-  // match the real hotel stop cards (photo, label, dropdown booking button)
-  // rather than a plain bar, and reuses one of the already-fetched
-  // destination gallery photos so it doesn't need its own API call.
-  function renderHotelsBanner(destination, galleryPhotos, videoId, bannerPhotoOverride, nights) {
-    const container = document.getElementById('ai-route-hotels-banner');
-    if (!container) return;
-    container.innerHTML = buildHotelsBannerHtml(destination, galleryPhotos, videoId, bannerPhotoOverride, nights);
-    if (typeof lucide !== 'undefined') lucide.createIcons();
-  }
-  // Builds the generic "find hotels in [city]" card markup — used both for
-  // the trip-start banner (renderHotelsBanner) and for inline banners
-  // inserted between days when the trip moves to a new city that has no
-  // hotel stop of its own (see renderAiRoute's day-rendering loop).
+  // Shows a "Hotels in {destination}" card, regardless of whether the
+  // source video actually featured a hotel — so every route has a shot at
+  // Booking.com commission, not just the ones where the AI found a
+  // specific named hotel stop. Styled to match the real hotel stop cards
+  // (photo, label, dropdown booking button) rather than a plain bar, and
+  // reuses one of the already-fetched destination gallery photos so it
+  // doesn't need its own API call. Called from renderTravelEssentials
+  // (Dec 2026 Phase 1 page redesign — this used to have its own
+  // standalone renderHotelsBanner wrapper/div; now it's just one of the
+  // cards inside "Travel essentials").
   // `nights` (task 7): the route's own trip length, from nightsFromDuration
   // (itinerary.duration) — threaded through so this generic search also
   // carries real dates, not just the destination.
@@ -2494,6 +2484,16 @@
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'item';
+  }
+  // Dec 2026 Phase 1 page redesign (Gerry): fallback creator handle for a
+  // route whose creator_handle was never saved (the Apify "slideshow"
+  // extraction path returns no confirmed author field — see main.py's
+  // extract pipeline). TikTok's own URLs always embed the @handle right
+  // after tiktok.com/, so this recovers it from the clip URL we already
+  // have, for display only — zero extra network/API calls.
+  function tiktokHandleFromUrl(url) {
+    const m = (url || '').match(/tiktok\.com\/(@[\w.-]+)/i);
+    return m ? m[1] : '';
   }
   // ── GetYourGuide location mapping (Nov 2026 fix) ─────────────────────────
   // GetYourGuide has NO working free-text location search: neither
@@ -3618,73 +3618,16 @@
         </div>
       </div>`;
   }
-  function renderFlightsBanner(destination, videoId, looksLikeATrip) {
-    const container = document.getElementById('ai-route-flights-banner');
-    if (!container) return;
-    // Task 13: suppressed for a single-stop, non-trip route — see
-    // window._aiRouteLooksLikeATrip's comment (set in renderAiRoute).
-    // Defaults to true when not passed, so any other caller of this
-    // function keeps today's behavior.
-    const show = looksLikeATrip !== false && isAffiliateSectionEnabled('flights');
-    container.innerHTML = show ? buildFlightsBannerHtml(destination, videoId) : '';
-    if (typeof lucide !== 'undefined') lucide.createIcons();
-  }
-  // "Do I need a visa?" — shown near the top of every route.
-  function buildVisaBannerHtml(destination, videoId, countryCode) {
-    const city = (destination || '').split(/\s*(?:,|&|\band\b)\s*/i)[0].trim() || destination || '';
-    const href = iVisaUrl(city, countryCode);
-    return `
-      <div class="bento-card bg-white rounded-[22px] p-4 md:p-5 flex items-center gap-4">
-        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#8B5CF6] to-[#6D28D9] shadow-[0_4px_10px_-4px_rgba(124,58,237,0.5)] flex items-center justify-center flex-shrink-0">
-          <i data-lucide="stamp" class="w-5 h-5 text-white"></i>
-        </div>
-        <div class="flex-1 min-w-0">
-          <div class="text-sm font-medium mb-0.5">Do I need a visa for ${escapeHtml(city)}?</div>
-          <div class="text-xs text-gray-500">Check your eligibility and apply online via iVisa</div>
-        </div>
-        <a href="${href}" onclick="trackAffiliateClick('${videoId}', 'ivisa')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive flex-shrink-0 h-[38px] px-4 flex items-center justify-center gap-1.5 bg-gray-50 text-gray-700 text-xs font-medium rounded-xl whitespace-nowrap"><span>Check now</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-[#6D28D9]"></i></a>
-      </div>`;
-  }
-  function renderVisaBanner(destination, videoId, countryCode, looksLikeATrip) {
-    const container = document.getElementById('ai-route-visa-banner');
-    if (!container) return;
-    // Task 13 (Gerry's review): a visa question makes no sense for a
-    // single-stop, non-trip route either — same reasoning as transfer/
-    // flights (see window._aiRouteLooksLikeATrip's comment): a bakery in
-    // your own city isn't a border crossing. Defaults to true when not
-    // passed, same as renderFlightsBanner/buildEssentialsPanelHtml.
-    const show = looksLikeATrip !== false && isAffiliateSectionEnabled('visa');
-    container.innerHTML = show ? buildVisaBannerHtml(destination, videoId, countryCode) : '';
-    if (typeof lucide !== 'undefined') lucide.createIcons();
-  }
-  // Travel insurance — small banner at the end of the route, near the
-  // affiliate disclosure text.
-  function buildInsuranceBannerHtml(destination, videoId) {
-    const safetyWingHref = safetyWingUrl();
-    const worldNomadsHref = worldNomadsUrl();
-    return `
-      <div class="bento-card bg-white rounded-[22px] p-4 md:p-5 flex items-center gap-4 flex-wrap md:flex-nowrap">
-        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#8B5CF6] to-[#6D28D9] shadow-[0_4px_10px_-4px_rgba(124,58,237,0.5)] flex items-center justify-center flex-shrink-0">
-          <i data-lucide="shield-check" class="w-5 h-5 text-white"></i>
-        </div>
-        <div class="flex-1 min-w-0">
-          <div class="text-sm font-medium mb-0.5">Travel insurance</div>
-          <div class="text-xs text-gray-500">Cover this trip in case plans change</div>
-        </div>
-        <div class="flex gap-2.5 flex-shrink-0 w-full md:w-auto">
-          <a href="${safetyWingHref}" onclick="trackAffiliateClick('${videoId}', 'safetywing')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive flex-1 md:flex-none h-[38px] px-4 flex items-center justify-center gap-1.5 bg-gray-50 text-gray-700 text-xs font-medium rounded-xl whitespace-nowrap"><span>SafetyWing</span></a>
-          <a href="${worldNomadsHref}" onclick="trackAffiliateClick('${videoId}', 'worldnomads')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive flex-1 md:flex-none h-[38px] px-4 flex items-center justify-center gap-1.5 bg-gray-50 text-gray-700 text-xs font-medium rounded-xl whitespace-nowrap"><span>World Nomads</span></a>
-        </div>
-      </div>`;
-  }
-  function renderInsuranceBanner(destination, videoId) {
-    const container = document.getElementById('ai-route-insurance-banner');
-    if (!container) return;
-    container.innerHTML = isAffiliateSectionEnabled('insurance') ? buildInsuranceBannerHtml(destination, videoId) : '';
-    if (typeof lucide !== 'undefined') lucide.createIcons();
-  }
+  // "Do I need a visa?" and "Travel insurance" banners removed entirely
+  // (Gerry, Dec 2026 Phase 1 page redesign) — buildVisaBannerHtml,
+  // renderVisaBanner, buildInsuranceBannerHtml, and renderInsuranceBanner
+  // (and their now-removed ai-route-visa-banner/ai-route-insurance-banner
+  // divs) used to live here. iVisaUrl/safetyWingUrl/worldNomadsUrl (above)
+  // are left in place, unused — harmless, pure URL builders.
   // City pass (GoCity) — grouped with hotel/flights as a "before you go"
-  // trip-prep banner. Trip-wide, not day-specific.
+  // trip-prep banner. Trip-wide, not day-specific. Now one of the cards
+  // inside "Travel essentials" (renderTravelEssentials), called directly —
+  // the old standalone renderGoCityBanner wrapper/div is gone.
   function buildGoCityBannerHtml(destination, videoId) {
     const city = (destination || '').split(/\s*(?:,|&|\band\b)\s*/i)[0].trim() || destination || '';
     const href = goCityUrl(city);
@@ -3698,13 +3641,9 @@
         <a href="${href}" onclick="trackAffiliateClick('${videoId}', 'gocity')" target="_blank" rel="noopener sponsored" class="btn-outline-interactive flex-shrink-0 h-[38px] px-4 flex items-center justify-center gap-1.5 bg-gray-50 text-gray-700 text-xs font-medium rounded-xl whitespace-nowrap"><span>View pass</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-[#6D28D9]"></i></a>
       </div>`;
   }
-  function renderGoCityBanner(destination, videoId) {
-    const container = document.getElementById('ai-route-gocity-banner');
-    if (!container) return;
-    container.innerHTML = (isAffiliateSectionEnabled('gocity') && isGoCitySupported(destination)) ? buildGoCityBannerHtml(destination, videoId) : '';
-    if (typeof lucide !== 'undefined') lucide.createIcons();
-  }
-  // Airport transfer — shown only on Day 1 (arrival day) of the route.
+  // Airport transfer — now one of the cards inside "Travel essentials"
+  // (renderTravelEssentials), called directly, instead of a standalone
+  // banner injected inline into Day 1's own stop list.
   function buildTransferBannerHtml(destination, videoId) {
     const city = (destination || '').split(/\s*(?:,|&|\band\b)\s*/i)[0].trim() || destination || '';
     const getTransferHref = getTransferUrl(city);
@@ -4527,28 +4466,69 @@
       pricePill.classList.add('hidden');
     }
     const sourceBadge = document.getElementById('ai-route-source-badge');
-    const handle = (itinerary.creator_handle || '').trim();
-    const profileUrl = handle ? `https://www.tiktok.com/${handle.startsWith('@') ? handle : '@' + handle}` : '';
     // Defensive fallback: some load paths (route grid, direct slug fetch)
     // pass '' for sourceUrl because the backend response wasn't wired to
     // carry it at those call sites. If the backend *does* include the
     // original clip URL on the itinerary object under any of these common
     // field names, use it instead of the (possibly empty) parameter.
+    // Moved above the handle computation below (Dec 2026) so the handle
+    // fallback can use it.
     sourceUrl = sourceUrl || itinerary.source_url || itinerary.video_url || itinerary.tiktok_url || itinerary.original_url || itinerary.clip_url || '';
-    if (handle) {
-      const clipLink = sourceUrl ? ` · <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">watch clip ↗</a>` : '';
-      const reportLink = ` <a href="mailto:getway.smart@gmail.com?subject=Removal request&body=Route: ${encodeURIComponent(window.location.href)}" class="text-white/35 hover:text-white/70 text-[10px] no-underline ml-1.5">report</a>`;
-      sourceBadge.innerHTML = `<i data-lucide="music-2" class="w-3 h-3"></i><a href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">${escapeHtml(handle)} ↗</a>${clipLink}${reportLink}`;
-    } else if (sourceUrl) {
-      sourceBadge.innerHTML = `<i data-lucide="music-2" class="w-3 h-3"></i><a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">via TikTok ↗</a>`;
-    } else if (itinerary.source === 'custom_builder') {
-      // Task 17 fix (Oct 23 bug sprint): a Build Your Own Trip route has no
-      // video/creator behind it at all — "via AI Magic Box" was flatly
-      // wrong for it (that's the OTHER input path). No neutral "via X ↗"
-      // phrasing applies here, so this is a plain label, not a link.
-      sourceBadge.innerHTML = '<i data-lucide="route" class="w-3 h-3"></i><span>Built with GetWay</span>';
+    // Dec 2026 Phase 1 page redesign (Gerry): creator_handle is blank for
+    // routes whose video went through the Apify "slideshow" extraction
+    // path, which returns no confirmed author field (see main.py's
+    // extract pipeline comment) — e.g. Vienna tt_7591514801638165763.
+    // TikTok's own URLs always embed the @handle right after tiktok.com/,
+    // so tiktokHandleFromUrl recovers it here for display with zero extra
+    // calls (pure string parsing, no Claude/Google lookup) whenever the
+    // saved field is empty but the source clip URL is a normal TikTok link.
+    const handle = (itinerary.creator_handle || '').trim() || tiktokHandleFromUrl(sourceUrl);
+    const profileUrl = handle ? `https://www.tiktok.com/${handle.startsWith('@') ? handle : '@' + handle}` : '';
+    if (itinerary.source === 'custom_builder') {
+      // Gerry, Dec 2026 follow-up: a Build Your Own Trip route has no
+      // video/creator behind it — don't show a creator row at all (not
+      // even the neutral "Built with GetWay" label from Task 17; that's
+      // superseded by this instruction to just hide the row here).
+      sourceBadge.classList.add('hidden');
+      sourceBadge.innerHTML = '';
     } else {
-      sourceBadge.innerHTML = '<i data-lucide="music-2" class="w-3 h-3"></i><span>via AI Magic Box</span>';
+      sourceBadge.classList.remove('hidden');
+      if (handle) {
+        const clipLink = sourceUrl ? ` · <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">watch clip ↗</a>` : '';
+        const reportLink = ` <a href="mailto:getway.smart@gmail.com?subject=Removal request&body=Route: ${encodeURIComponent(window.location.href)}" class="text-white/35 hover:text-white/70 text-[10px] no-underline ml-1.5">report</a>`;
+        const handleLink = `<a href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">${escapeHtml(handle)}</a>`;
+        // Gerry, Dec 2026 follow-up (consent requirement): "Map guide by
+        // @handle" reads as if the creator made this page themselves —
+        // only true, and only shown, once creator_joined is set (admin
+        // panel, per route — see database.set_creator_joined). Until
+        // then this must never imply the creator made or endorsed the
+        // page: "Built by GetWay from @handle's video" instead.
+        sourceBadge.innerHTML = itinerary.creator_joined
+          ? `<i data-lucide="music-2" class="w-3 h-3"></i>Map guide by ${handleLink} ↗${clipLink}${reportLink}`
+          : `<i data-lucide="music-2" class="w-3 h-3"></i>Built by GetWay from ${handleLink}'s video ↗${clipLink}${reportLink}`;
+      } else if (sourceUrl) {
+        sourceBadge.innerHTML = `<i data-lucide="music-2" class="w-3 h-3"></i><a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">via TikTok ↗</a>`;
+      } else {
+        sourceBadge.innerHTML = '<i data-lucide="music-2" class="w-3 h-3"></i><span>via AI Magic Box</span>';
+      }
+    }
+    // Footer disclosure (Gerry, Dec 2026 Phase 1 page redesign + consent
+    // follow-up): same consent gate as the badge above — "Places from
+    // @handle's video" only once the creator has actually agreed
+    // (creator_joined); otherwise the neutral "Created automatically..."
+    // wording, which makes no claim about the creator's involvement at
+    // all. custom_builder keeps its own empty placesSentence (unchanged).
+    // The commission sentence always follows — the hotel/flights/
+    // transfer/gocity cards below almost always carry a commission link,
+    // custom_builder trips included.
+    const footerDisclosure = document.getElementById('ai-route-footer-disclosure');
+    if (footerDisclosure) {
+      const placesSentence = itinerary.source === 'custom_builder'
+        ? ''
+        : (handle && itinerary.creator_joined
+            ? `Places from ${escapeHtml(handle)}'s video. `
+            : 'Created automatically from a public video. ');
+      footerDisclosure.innerHTML = `${placesSentence}Check opening hours and prices before you go. GetWay may earn a commission from bookings made through links on this page, at no extra cost to you. <a href="#" onclick="showScreen('terms'); return false;" class="underline">Learn more</a>.`;
     }
     // Stats
     const totalStops = itinerary.days.reduce((n, d) => n + d.stops.length, 0);
@@ -4654,42 +4634,18 @@
     // for the *start* of the trip, even when Day 1 itself had no hotel at
     // all. Only Day 1 decides whether the generic banner is needed.
     const day1HasHotel = itinerary.days[0] && itinerary.days[0].stops.some(s => s.category === 'hotel');
-    const hotelsBannerEl = document.getElementById('ai-route-hotels-banner');
-    if (day1HasHotel) {
-      if (hotelsBannerEl) hotelsBannerEl.innerHTML = '';
-    } else {
-      renderHotelsBanner(itinerary.destination, gallery, videoId, itinerary.hotel_banner_photo_url, nightsFromDuration(itinerary.duration));
-    }
-    // Car rental banner goes right under the hotel banner/card, in the
-    // same slot — shown only when the AI (or admin override) flagged this
-    // specific trip as needing a car, not on every route.
-    if (itinerary.car_rental_recommended && hotelsBannerEl) {
-      hotelsBannerEl.insertAdjacentHTML('beforeend', buildCarRentalBannerHtml(itinerary.destination, videoId, itinerary.car_rental_note, itinerary.car_rental_photo_url));
-      if (typeof lucide !== 'undefined') lucide.createIcons();
-      renderUnsplashCredit('ai-route-car-rental-credit', itinerary.car_rental_attribution);
-    }
-    // New affiliate partners (Phase 3) — visa + flights banners render
-    // into their own fixed slots (top of route, under the hotel banner);
-    // the airport transfer banner is built inline below since it belongs
-    // inside the Day 1 group, not a standalone slot.
-    renderVisaBanner(itinerary.destination, videoId, itinerary.destination_country_code, window._aiRouteLooksLikeATrip);
-    renderFlightsBanner(itinerary.destination, videoId, window._aiRouteLooksLikeATrip);
-    renderInsuranceBanner(itinerary.destination, videoId);
-    renderGoCityBanner(itinerary.destination, videoId);
+    // Dec 2026 Phase 1 page redesign (Gerry): hotels/car-rental/flights/
+    // city-pass/airport-transfer no longer render as separate banners
+    // scattered before and between the days (and the transfer banner no
+    // longer sits inside Day 1's own stop list, see the day-rendering loop
+    // below) — all of them now live together in one "Travel essentials"
+    // section. "Do I need a visa?" and "Travel insurance" are removed
+    // outright, not merely moved.
+    renderTravelEssentials(itinerary, videoId, day1HasHotel, gallery, window._aiRouteLooksLikeATrip);
     renderAiRouteComments(itinerary.comments);
-    // Community Reviews only makes sense for a route someone else actually
-    // booked through GetWay from a real video — a custom_builder trip is a
-    // one-off the traveler assembled themselves, with no "other travelers"
-    // to have reviewed it, so showing an empty review form/list there reads
-    // as broken rather than just quiet. screen-ai-route is reused across
-    // both kinds in the same session, so this has to actively hide/clear
-    // the section for a custom trip, not just skip populating it once.
-    const reviewsSection = document.getElementById('ai-route-reviews-section');
-    if (itinerary.source === 'custom_builder') {
-      if (reviewsSection) reviewsSection.innerHTML = '';
-    } else {
-      initReviewsSection('ai-route', videoId);
-    }
+    // Community Reviews block removed entirely (Gerry, Dec 2026 Phase 1
+    // page redesign) — see the removed ai-route-reviews-section div's
+    // comment for why. initReviewsSection is simply no longer called here.
     // Days
     const container = document.getElementById('ai-route-days');
     container.innerHTML = itinerary.days.map((day, dayIndex) => {
@@ -4715,12 +4671,9 @@
       });
       const hotels = day.stops.filter(s => s.category === 'hotel');
       const others = day.stops.filter(s => s.category !== 'hotel');
-      // Airport transfer banner — arrival day only (the first day of the
-      // trip, regardless of what day.day is numbered), admin-toggleable.
-      // Task 13: also suppressed for a single-stop, non-trip route — see
-      // window._aiRouteLooksLikeATrip's comment (set in renderAiRoute).
-      const transferBanner = (dayIndex === 0 && isAffiliateSectionEnabled('transfer') && window._aiRouteLooksLikeATrip)
-        ? buildTransferBannerHtml(itinerary.destination, videoId) : '';
+      // Airport transfer banner moved into "Travel essentials" above (Dec
+      // 2026 Phase 1 page redesign, Gerry) — no longer injected here inside
+      // Day 1's own stop list. See renderTravelEssentials.
       // Lets a traveler who booked a DIFFERENT hotel than the one shown
       // (or no hotel was ever confirmed at all) plug the real one in, so
       // the map/distances reflect where they're actually staying — see
@@ -4775,7 +4728,6 @@
         <div class="ai-day-group mb-10 md:mb-14">
           <div class="font-serif-display text-[26px] md:text-4xl leading-tight mb-1">Day ${day.day}</div>
           <div class="text-xs md:text-sm text-gray-500 mb-6 md:mb-8">${daySubheading}</div>
-          ${transferBanner}
           ${hotels.map(h => renderAiStopCard(h, itinerary.destination, itinerary.creator_handle, videoId, false /* showHotelReplaceLink forced off — see hotelReplaceBlock comment below, task 11 */, nightsFromDuration(itinerary.duration))).join('')}
           ${hotelReplaceBlock}
           <div class="grid md:grid-cols-2 gap-4 md:gap-6">
@@ -4822,85 +4774,34 @@
     // enhanceGygButtonsLive above.
     enhanceGygButtonsLive().catch(() => {});
   }
-  // "If you liked this, you'll love X" — similarity is shared category
-  // tags first (2 points each), a matching budget tier as a secondary
-  // signal (1 point) — computed against the already-loaded ROUTES list
-  // (see loadRealRoutes), no new backend endpoint. The current route's
-  // OWN tags come from its own ROUTES entry (found by slug) since tags
-  // live on RouteMeta, not the Itinerary object itself; a trip with no
-  // ROUTES entry (Build Your Own Trip preview, or ROUTES not loaded yet)
-  // falls back to a budget-tier-only comparison. Called again from
-  // loadRealRoutes() once the real routes list finishes fetching, same
-  // "refresh once real data is in" pattern renderRankings already uses,
-  // since this can run before that fetch resolves.
+  // "If you liked this, you'll love X" — Dec 2026 Phase 1 page redesign
+  // (Gerry): shows ONLY other published routes by this SAME creator —
+  // the old shared-tags/continent/budget-tier similarity scoring is gone
+  // entirely. Computed against the already-loaded ROUTES list (see
+  // loadRealRoutes), no new backend endpoint. Hidden entirely (not just a
+  // "no results" message) when this creator has no other route, or when
+  // this route has no creator at all (e.g. a Build Your Own Trip, or a
+  // route whose creator_handle is blank — this does NOT fall back to the
+  // URL-parsed handle used for display elsewhere, since a parsed handle
+  // isn't necessarily this exact creator's canonical form on file for
+  // OTHER routes' ROUTES entries). Called again from loadRealRoutes()
+  // once the real routes list finishes fetching, same "refresh once real
+  // data is in" pattern renderRankings already uses, since this can run
+  // before that fetch resolves.
   function renderCrossRecommendations(itinerary, videoId) {
     const section = document.getElementById('ai-route-cross-recs-section');
     if (!section) return;
-    if (!ROUTES || ROUTES.length < 3) { section.classList.add('hidden'); return; }
+    const handle = ((itinerary && itinerary.creator_handle) || '').trim().toLowerCase();
+    if (!handle || !ROUTES || !ROUTES.length) { section.classList.add('hidden'); return; }
 
-    const currentRoute = ROUTES.find(r => r.slug === videoId);
-    const currentTags = currentRoute ? (currentRoute.tags || []) : [];
-    const currentPrice = (itinerary && itinerary.price_category) || (currentRoute ? currentRoute.priceCategory : '');
-    const currentDestination = ((itinerary && itinerary.destination) || '').trim().toLowerCase();
-    // Task 16 (Nov 2026): "genuinely similar" means same continent +
-    // similar trip type, not just whatever ties on tags — see
-    // database.list_public_approved for where continent comes from.
-    // Blank when currentRoute isn't in ROUTES yet (e.g. a route still
-    // pending approval) — that just means no continent bonus below,
-    // same graceful fallback as a route with no continent on file.
-    const currentContinent = currentRoute ? (currentRoute.continent || '') : '';
-
-    const scored = ROUTES
-      .filter(r => r.slug !== videoId && r.destination.trim().toLowerCase() !== currentDestination)
-      .map(r => {
-        const sharedTags = currentTags.filter(t => (r.tags || []).includes(t));
-        const continentMatch = !!(currentContinent && r.continent && r.continent === currentContinent);
-        let score = sharedTags.length * 2;
-        if (currentPrice && r.priceCategory === currentPrice) score += 1;
-        if (continentMatch) score += 3;
-        return { route: r, score, sharedTags, continentMatch };
-      })
-      // Require at least one genuinely shared tag OR a same-continent
-      // match when we have tags to compare — a bare budget-tier match
-      // alone is still too weak to call "similar vibe", but geography
-      // alone (no same-vibe route available) beats an arbitrary pick
-      // from a different continent. Only fall back to budget-tier-only
-      // when we have no tags for the current route at all (e.g. a BYOT
-      // preview).
-      .filter(c => currentTags.length ? (c.sharedTags.length > 0 || c.continentMatch) : c.score > 0)
-      .sort((a, b) => b.score - a.score);
-
-    // Break ties randomly instead of always favoring whichever route
-    // happens to sit first in ROUTES (newest-created-first) — on a
-    // 27-route catalog most candidates tie on score, and a stable sort
-    // picked the exact same winners on every single visit. This was the
-    // real cause of Gerry's "always shows the same cities" — grouping by
-    // score (so a genuinely-better match still always wins) and only
-    // shuffling within each tied group keeps the ranking meaningful
-    // while no longer being deterministic.
-    const byScore = new Map();
-    scored.forEach(c => {
-      if (!byScore.has(c.score)) byScore.set(c.score, []);
-      byScore.get(c.score).push(c);
-    });
-    const shuffled = [];
-    [...byScore.keys()].sort((a, b) => b - a).forEach(score => {
-      const group = byScore.get(score);
-      for (let i = group.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [group[i], group[j]] = [group[j], group[i]];
-      }
-      shuffled.push(...group);
-    });
-
-    const picks = shuffled.slice(0, 3);
-    if (picks.length < 2) { section.classList.add('hidden'); return; }
+    const picks = ROUTES.filter(r => r.slug !== videoId && (r.creatorHandle || '').trim().toLowerCase() === handle);
+    if (!picks.length) { section.classList.add('hidden'); return; }
 
     section.innerHTML = `
       <div class="font-serif-display text-[26px] md:text-4xl leading-tight mb-1">If you liked this...</div>
-      <div class="text-xs md:text-sm text-gray-500 mb-6 md:mb-8">You might love these too</div>
+      <div class="text-xs md:text-sm text-gray-500 mb-6 md:mb-8">More routes from ${escapeHtml((itinerary.creator_handle || '').trim())}</div>
       <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        ${picks.map(({ route: r }) => {
+        ${picks.map(r => {
           const photo = MEDIA.routes[r.slug] ? MEDIA.routes[r.slug].cardPhoto : '';
           return `
           <a href="#" data-slug="${r.slug}" class="cross-rec-card group block bg-white rounded-2xl overflow-hidden bento-card">
@@ -4939,6 +4840,18 @@
     renderUnsplashCredit('ai-route-hero-credit', attributions[index]);
   }
   function filterAiStops(category, clickedBtn) {
+    if (category === 'essentials') {
+      // Dec 2026 Phase 1 page redesign: Travel essentials is now a
+      // permanent, always-rendered section (see renderTravelEssentials),
+      // not a hidden view that swaps away the day-by-day list — so this
+      // chip just scrolls there instead, and deliberately leaves every
+      // chip's active-styling untouched (it isn't filtering anything).
+      const essentialsPanel = document.getElementById('ai-route-essentials-panel');
+      if (essentialsPanel && !essentialsPanel.classList.contains('hidden')) {
+        essentialsPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
     document.querySelectorAll('.ai-filter-chip').forEach(chip => {
       chip.classList.remove('is-active', 'bg-[#8B5CF6]', 'text-white');
       if (chip.classList.contains('ai-filter-chip-essentials')) {
@@ -4949,25 +4862,6 @@
     });
     clickedBtn.classList.add('is-active', 'bg-[#8B5CF6]', 'text-white');
     clickedBtn.classList.remove('text-gray-600', 'bg-[#F1EEFF]', 'text-[#6D28D9]');
-
-    const essentialsPanel = document.getElementById('ai-route-essentials-panel');
-    const daysContainer = document.getElementById('ai-route-days');
-    if (category === 'essentials') {
-      // Not another stop category — swaps the normal day-by-day stop list
-      // for a compact recap of the same visa/flights/transfer/map/
-      // insurance banners that already live further down the page (see
-      // buildEssentialsPanelHtml). Tapping any other chip below flips
-      // back to the normal filtered stop list.
-      if (essentialsPanel) {
-        essentialsPanel.innerHTML = buildEssentialsPanelHtml(window._aiRouteDestination, window._aiRouteVideoId, window._aiRouteDestinationCountryCode, window._aiRouteLooksLikeATrip);
-        essentialsPanel.classList.remove('hidden');
-      }
-      if (daysContainer) daysContainer.classList.add('hidden');
-      if (typeof lucide !== 'undefined') { lucide.createIcons(); }
-      return;
-    }
-    if (essentialsPanel) essentialsPanel.classList.add('hidden');
-    if (daysContainer) daysContainer.classList.remove('hidden');
     document.querySelectorAll('.ai-stop-card').forEach(card => {
       const matches = category === 'all' || card.dataset.category === category;
       card.classList.toggle('filter-hidden', !matches);
@@ -4978,56 +4872,63 @@
     });
     if (typeof lucide !== 'undefined') { lucide.createIcons(); }
   }
-  // Builds the "Travel essentials" panel content — a shortcut recap of
-  // whichever of the 5 affiliate banners (visa/flights/transfer/map/
-  // insurance) are actually enabled/relevant for this route, using the
-  // exact same copy, URLs, and admin on/off toggles as the full banners
-  // themselves (isAffiliateSectionEnabled, iVisaUrl, etc.) — this is a
-  // reminder shortcut to them, never a second source of truth.
-  function buildEssentialsPanelHtml(destination, videoId, countryCode, looksLikeATrip) {
-    const city = (destination || '').split(/\s*(?:,|&|\band\b)\s*/i)[0].trim() || destination || '';
-    const rows = [];
-    // Task 13: visa/flights/transfer rows all suppressed for a
-    // single-stop, non-trip route — see window._aiRouteLooksLikeATrip's
-    // comment. Defaults to true when not passed (same as renderFlightsBanner).
+  // Builds + shows the "Travel essentials" section — hotels, flights,
+  // city pass, and airport transfer, ALL consolidated here instead of
+  // scattered as separate banners before/between the days (Dec 2026
+  // Phase 1 page redesign, Gerry). Reuses the exact same rich card
+  // markup/copy/URLs/admin toggles each one already had as a standalone
+  // banner (buildHotelsBannerHtml, buildFlightsBannerHtml,
+  // buildTransferBannerHtml, buildGoCityBannerHtml) — this is just a new
+  // shared home for them, not a second source of truth. "Do I need a
+  // visa?" and "Travel insurance" are gone outright, not relocated — see
+  // the removed buildVisaBannerHtml/buildInsuranceBannerHtml (no longer
+  // called from anywhere). Hides the whole section when none of the four
+  // apply (e.g. a single-stop non-trip route whose city has no supported
+  // city pass and already has its own named hotel).
+  function renderTravelEssentials(itinerary, videoId, day1HasHotel, galleryPhotos, looksLikeATrip) {
+    const container = document.getElementById('ai-route-essentials-panel');
+    if (!container) return;
+    const destination = itinerary.destination;
+    // Task 13: flights/transfer suppressed for a single-stop, non-trip
+    // route — see window._aiRouteLooksLikeATrip's comment. Hotels/city
+    // pass are left alone (genuinely useful even for a single-spot day
+    // visit), same rule as before this redesign. Defaults to true when
+    // not passed.
     const showTripRows = looksLikeATrip !== false;
-    if (showTripRows && isAffiliateSectionEnabled('visa')) {
-      rows.push({ icon: 'stamp', title: `Do I need a visa for ${escapeHtml(city)}?`, sub: 'Check your eligibility via iVisa', cta: 'Check', href: iVisaUrl(city, countryCode), partner: 'ivisa' });
+    const cards = [];
+    // Hotels — shown on every route regardless of whether the AI found a
+    // "hotel" stop in the source video, UNLESS Day 1 already has a real
+    // one of its own further down the page (see renderAiRoute).
+    if (!day1HasHotel) {
+      cards.push(buildHotelsBannerHtml(destination, galleryPhotos, videoId, itinerary.hotel_banner_photo_url, nightsFromDuration(itinerary.duration)));
+    }
+    // Car rental goes right under the hotel card, same slot it always
+    // occupied — shown only when this specific trip needs one, independent
+    // of day1HasHotel (a route with its own named hotel can still need a
+    // rental car).
+    if (itinerary.car_rental_recommended) {
+      cards.push(buildCarRentalBannerHtml(destination, videoId, itinerary.car_rental_note, itinerary.car_rental_photo_url));
     }
     if (showTripRows && isAffiliateSectionEnabled('flights')) {
-      rows.push({ icon: 'plane', title: `Find flights to ${escapeHtml(city)}`, sub: 'Compare fares before you book', cta: 'Compare', href: skyscannerFlightsUrl(city), partner: 'skyscanner' });
+      cards.push(buildFlightsBannerHtml(destination, videoId));
     }
     if (showTripRows && isAffiliateSectionEnabled('transfer')) {
-      rows.push({ icon: 'car-taxi-front', title: 'Book an airport transfer', sub: `Pre-book a ride from the airport in ${escapeHtml(city)}`, cta: 'Book', href: getTransferUrl(city), partner: 'gettransfer' });
+      cards.push(buildTransferBannerHtml(destination, videoId));
     }
-    const mapToggleWrap = document.getElementById('ai-route-map-toggle-wrap');
-    if (mapToggleWrap && !mapToggleWrap.classList.contains('hidden')) {
-      rows.push({ icon: 'map', title: 'View route on map', sub: 'See every stop plotted, with walking & driving times', cta: 'Open', onclick: 'essentialsOpenMap()' });
+    if (isAffiliateSectionEnabled('gocity') && isGoCitySupported(destination)) {
+      cards.push(buildGoCityBannerHtml(destination, videoId));
     }
-    if (isAffiliateSectionEnabled('insurance')) {
-      rows.push({ icon: 'shield-check', title: 'Travel insurance', sub: 'Cover this trip in case plans change', cta: 'Cover', href: safetyWingUrl(), partner: 'safetywing' });
+    if (!cards.length) {
+      container.innerHTML = '';
+      container.classList.add('hidden');
+      return;
     }
-    if (isAffiliateSectionEnabled('gocity') && isGoCitySupported(city)) {
-      rows.push({ icon: 'ticket', title: `Save on attractions in ${escapeHtml(city)}`, sub: 'City pass covers top sights, skip the line', cta: 'View', href: goCityUrl(city), partner: 'gocity' });
-    }
-    if (!rows.length) return '';
-    return `
-      <div class="bento-card bg-white rounded-[26px] p-4 md:p-6">
-        <div class="text-[11px] font-semibold tracking-wide text-gray-400 uppercase mb-3 flex items-center gap-1.5"><i data-lucide="shield-check" class="w-3.5 h-3.5 text-[#6D28D9]"></i>Before you go — ${escapeHtml(city)}</div>
-        <div class="flex flex-col">
-          ${rows.map(r => `
-            <div class="flex items-center gap-3 py-2.5 border-b border-gray-100 last:border-0">
-              <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#8B5CF6] to-[#6D28D9] flex items-center justify-center flex-shrink-0"><i data-lucide="${r.icon}" class="w-4 h-4 text-white"></i></div>
-              <div class="flex-1 min-w-0">
-                <div class="text-xs font-medium truncate">${r.title}</div>
-                <div class="text-[10px] text-gray-400 truncate">${r.sub}</div>
-              </div>
-              ${r.onclick
-                ? `<button type="button" onclick="${r.onclick}" class="text-[11px] font-medium text-[#6D28D9] flex-shrink-0 whitespace-nowrap">${r.cta} →</button>`
-                : `<a href="${r.href}" onclick="trackAffiliateClick('${videoId}', '${r.partner || 'unknown'}')" target="_blank" rel="noopener sponsored" class="text-[11px] font-medium text-[#6D28D9] flex-shrink-0 whitespace-nowrap">${r.cta} →</a>`}
-            </div>`).join('')}
-        </div>
-      </div>`;
+    container.innerHTML = `
+      <div class="font-serif-display text-2xl md:text-3xl mb-4 md:mb-5">Travel essentials</div>
+      <div class="flex flex-col gap-4 md:gap-5">${cards.join('')}</div>`;
+    container.classList.remove('hidden');
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+    renderUnsplashCredit('ai-route-car-rental-credit', itinerary.car_rental_attribution);
   }
   // "View route on map" row inside the essentials panel: opens the map
   // section if it isn't already, then scrolls to it — same map-open logic

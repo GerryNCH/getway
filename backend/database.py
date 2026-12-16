@@ -341,6 +341,19 @@ def init_db() -> None:
             # (not ready to show publicly) — both must hold for the route
             # to appear in the library/search.
             conn.execute("ALTER TABLE itineraries ADD COLUMN is_private INTEGER DEFAULT 0")
+        if "creator_joined" not in existing_cols:
+            # Phase 1 route-page redesign follow-up (Dec 2026, Gerry's
+            # consent requirement): True only once the video's creator has
+            # actually agreed to be credited as having made the guide
+            # themselves — see models.py's Itinerary.creator_joined for
+            # the full story and index.html's renderAiRoute for the
+            # "Map guide by @handle" vs. "Built by GetWay from @handle's
+            # video" wording this drives. DEFAULT 0 means every existing
+            # route (nobody has agreed yet) keeps the "Built by GetWay"
+            # wording until Gerry flips it per-route from the admin
+            # panel — see set_creator_joined / POST
+            # /admin/set-creator-joined below.
+            conn.execute("ALTER TABLE itineraries ADD COLUMN creator_joined INTEGER DEFAULT 0")
 
         # Migration: stop_cache gained lat/lng (so a cache hit can restore
         # the stop's map pin, not just its photo — previously only a fresh
@@ -824,6 +837,7 @@ def get_itinerary(video_id: str) -> Itinerary | None:
         destination_country_code=row["destination_country_code"] or "",
         pipeline_version=row["pipeline_version"] or "",
         is_private=bool(row["is_private"]),
+        creator_joined=bool(row["creator_joined"]),
     )
 
 
@@ -1174,6 +1188,7 @@ def _row_to_admin_dict(row: sqlite3.Row) -> dict:
         "destination_country_code": row["destination_country_code"] or "",
         "pending_regeneration": json.loads(row["pending_regeneration_json"]) if row["pending_regeneration_json"] else None,
         "is_private": bool(row["is_private"]),
+        "creator_joined": bool(row["creator_joined"]),
     }
 
 
@@ -1656,6 +1671,40 @@ def set_route_privacy(video_id: str, is_private: bool) -> bool:
         cur = conn.execute(
             "UPDATE itineraries SET is_private = ? WHERE video_id = ?",
             (int(is_private), video_id),
+        )
+    return cur.rowcount > 0
+
+
+def set_creator_joined(video_id: str, joined: bool) -> bool:
+    """
+    Phase 1 follow-up (Dec 2026) — the admin panel's "Creator joined"
+    toggle (same pattern as set_route_privacy above). Independent of
+    `status`/`is_private`: whether the creator has agreed to be credited
+    is unrelated to whether Gerry has approved the route's content or made
+    it public. Returns False if video_id doesn't exist.
+    """
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE itineraries SET creator_joined = ? WHERE video_id = ?",
+            (int(joined), video_id),
+        )
+    return cur.rowcount > 0
+
+
+def update_summary_only(video_id: str, summary: str) -> bool:
+    """
+    Phase 1 follow-up (Dec 2026) — regenerating a route's `summary` text
+    only (Gerry: new neutral-tone summaries for the 27 already-approved
+    routes, via the Haiku call in ai_analyzer.generate_trip_summary),
+    without touching stops, photos, status, or any other field. Narrow
+    and deliberate: unlike save_regenerated_itinerary (full content
+    overwrite) or set_route_meta (curation fields), this touches exactly
+    one column. Returns False if video_id doesn't exist.
+    """
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE itineraries SET summary = ? WHERE video_id = ?",
+            (summary, video_id),
         )
     return cur.rowcount > 0
 

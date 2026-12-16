@@ -267,6 +267,20 @@ class Itinerary(BaseModel):
                                            # name, more stable) to pick a
                                            # real per-country iVisa link —
                                            # see index.html's iVisaUrl.
+    creator_joined: bool = False  # Phase 1 (Dec 2026, Gerry's consent
+                                    # requirement): True only once the
+                                    # video's creator has actually agreed
+                                    # to be credited as having made this
+                                    # guide themselves. Drives index.html's
+                                    # "Map guide by @handle" (True) vs.
+                                    # "Built by GetWay from @handle's
+                                    # video" (False) wording — see
+                                    # renderAiRoute. DEFAULT False for
+                                    # every route, old and new, until
+                                    # Gerry flips it per-route from the
+                                    # admin panel — see
+                                    # database.set_creator_joined / POST
+                                    # /admin/set-creator-joined.
     is_private: bool = False  # Fix 4 (Dec 2026): True means this route is
                                 # reachable only via its own direct link —
                                 # excluded from the public library/search

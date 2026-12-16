@@ -2845,6 +2845,107 @@ def admin_make_public(video_id: str):
     return {"status": "ok", "video_id": video_id, "is_private": False}
 
 
+@app.post("/admin/set-creator-joined/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_set_creator_joined(video_id: str):
+    """
+    Phase 1 follow-up (Dec 2026, Gerry's consent requirement) — the admin
+    panel's "Creator joined" toggle, switched on. Flips index.html's
+    byline/footer from "Built by GetWay from @handle's video" to "Map
+    guide by @handle" for this one route — see models.py's
+    Itinerary.creator_joined.
+    """
+    if not database.set_creator_joined(video_id, True):
+        raise HTTPException(404, "Route not found")
+    return {"status": "ok", "video_id": video_id, "creator_joined": True}
+
+
+@app.post("/admin/unset-creator-joined/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_unset_creator_joined(video_id: str):
+    """Phase 1 follow-up (Dec 2026) — the admin panel's "Creator joined" toggle, switched off."""
+    if not database.set_creator_joined(video_id, False):
+        raise HTTPException(404, "Route not found")
+    return {"status": "ok", "video_id": video_id, "creator_joined": False}
+
+
+# Empirical per-summary cost, measured from ai_analyzer's actual Haiku
+# pricing constants on a handful of real generate_trip_summary() calls —
+# used only to show an estimate in regenerate-summaries' dry_run, not to
+# gate anything. The real per-call cost is still measured and summed
+# below when dry_run=False.
+_SUMMARY_REGEN_EST_COST_PER_ROUTE_USD = 0.00125
+
+
+@app.post("/admin/regenerate-summaries", dependencies=[Depends(verify_admin_secret)])
+def admin_regenerate_summaries(dry_run: bool = True, ids: str = ""):
+    """
+    Phase 1 follow-up (Dec 2026, Gerry's point 3 + her Porto correction):
+    regenerates the `summary` field for a set of routes with the new
+    neutral-tone Haiku prompt (ai_analyzer.generate_trip_summary / the
+    updated _TRIP_SUMMARY_SYSTEM) — nothing else about the route (stops,
+    photos, status, creator_handle, approval, etc.) is touched; see
+    database.update_summary_only.
+
+    ids: optional comma-separated video_id's, e.g.
+    "tt_7538009994608856342" for Porto — which is public but still
+    'pending' (NOT approved), so the default "every approved route"
+    selection below would silently skip it. Passing ids targets exactly
+    those routes regardless of status — this never reads or changes
+    status/approval, so using it does NOT approve anything. Omit ids
+    (default "") for the original behavior: every route with
+    status='approved'.
+
+    dry_run=True (default): zero Google/Claude calls, nothing written —
+    just counts the selected routes and estimates cost. dry_run=false:
+    actually calls Haiku once per selected route and overwrites its
+    summary, returning real per-call cost summed from Anthropic's own
+    token usage (not an estimate).
+    """
+    requested_ids = [v.strip() for v in ids.split(",") if v.strip()]
+    targets: list[tuple[str, str, list[str]]] = []
+    missing_ids: list[str] = []
+    if requested_ids:
+        for video_id in requested_ids:
+            it = database.get_itinerary(video_id)
+            if it is None:
+                missing_ids.append(video_id)
+                continue
+            stop_names = [s.name for d in it.days for s in d.stops]
+            targets.append((video_id, it.destination, stop_names))
+    else:
+        for r in database.list_by_status("approved"):
+            stop_names = [s.get("name", "") for d in r.get("days", []) for s in d.get("stops", [])]
+            targets.append((r["video_id"], r["destination"], stop_names))
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "selected_routes": len(targets),
+            "missing_ids": missing_ids,
+            "estimated_cost_usd": round(len(targets) * _SUMMARY_REGEN_EST_COST_PER_ROUTE_USD, 4),
+        }
+    updated = []
+    failed = []
+    total_cost_usd = 0.0
+    for video_id, destination, stop_names in targets:
+        summary, cost_usd = generate_trip_summary(destination, stop_names)
+        total_cost_usd += cost_usd
+        if not summary:
+            failed.append(video_id)
+            continue
+        if database.update_summary_only(video_id, summary):
+            updated.append(video_id)
+        else:
+            failed.append(video_id)
+    return {
+        "dry_run": False,
+        "selected_routes": len(targets),
+        "missing_ids": missing_ids,
+        "updated": len(updated),
+        "failed": failed,
+        "total_cost_usd": round(total_cost_usd, 4),
+    }
+
+
 @app.put("/admin/meta/{video_id}", dependencies=[Depends(verify_admin_secret)])
 def admin_update_meta(video_id: str, meta: RouteMeta):
     """

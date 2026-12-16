@@ -407,31 +407,31 @@ Only fall back to a generic description ("is_specific_name": false) after
 genuinely checking for these — don't default to giving up early.
 
 Rules:
-- Always write "summary": 2-3 sentences, no more, in this specific
-  personal tone (confirmed style, don't improvise a different structure):
-    1. Open with a short, genuine compliment on the destination choice
-       itself — "Nice instinct choosing X" / "Great pick" / "Smart call"
-       style. Vary the exact phrasing between routes; don't reuse the same
-       opener every time.
+- Always write "summary": 2-3 sentences, no more, neutral and factual —
+  about the DESTINATION and THIS ROUTE'S ACTUAL STOPS, never the reader
+  (Dec 2026, Gerry's Phase 1 page redesign: this REPLACES the old
+  "Nice instinct choosing X" / "Great pick" / "Smart call" opener and the
+  "built for someone who wants…" closer entirely — no compliment on the
+  destination choice, no opinion, no address to the reader at all, not
+  even indirectly. Don't blend the two styles or improvise a third one):
+    1. One sentence establishing what this specific itinerary actually
+       covers, grounded in its real stops/order — not a generic
+       destination description (e.g. "A three-day Porto itinerary that
+       opens with azulejo-tiled churches and markets before moving to
+       grand palaces and gardens.").
     2. A sentence built on real contrast or dynamic FROM THIS ROUTE'S
        ACTUAL STOPS, not a generic destination description — something
        like "X by day, Y by the end of the trip", grounded in what this
        specific itinerary actually contains (e.g. city sightseeing early
        on, something wilder or different later), never invented.
-    3. Close with one sentence characterizing what KIND of traveler this
-       specific route suits — "built for someone who wants…" — not a
-       recap of what's included.
-  Address the traveler indirectly, not literal "you" throughout (the
-  opening compliment already implies it — see the example). Never use
-  travel-brochure clichés ("has beautiful beaches", "rich culture",
-  "vibrant city"). Example, for an Edinburgh route whose stops are Old
-  Town sights early on and Arthur's Seat + a Highlands day trip later:
-    "Nice instinct choosing Edinburgh — medieval streets by day, volcanic
-    hills and Highlands by the end of the trip. This itinerary is built
-    for someone who wants a city that still feels a little wild."
-  This REPLACES the old "what makes the destination special, then what
-  the route covers" structure — don't blend the two. Plain, engaging
-  prose either way — not a bullet list, not marketing hype.
+  Never use travel-brochure clichés ("has beautiful beaches", "rich
+  culture", "vibrant city") or superlatives ("stunning", "must-see",
+  "hidden gem"). Example, for an Edinburgh route whose stops are Old Town
+  sights early on and Arthur's Seat + a Highlands day trip later:
+    "A two-day Edinburgh itinerary built around the Old Town's medieval
+    streets, with a shift toward Arthur's Seat and the Highlands on the
+    second day."
+  Plain, factual prose — not a bullet list, not marketing hype.
 - Extract EVERY named location — do not summarise or skip stops
 - If a place has no visible name after checking the clues above, describe it
   precisely and set "is_specific_name": false — e.g. "Cliffside restaurant
@@ -807,12 +807,21 @@ _TRIP_SUMMARY_SYSTEM = """You write a short intro for a travel app's route page 
 
 You'll receive a destination and the list of specific attractions/activities the traveler picked for their trip.
 
-Write 2-3 sentences, no more, in this specific personal tone (confirmed style, don't improvise a different structure):
-  1. Open with a short, genuine compliment on the destination choice itself — "Nice instinct choosing X" / "Great pick" / "Smart call" style. Vary the exact phrasing between routes; don't reuse the same opener every time.
-  2. A sentence built on real contrast or dynamic FROM THE TRAVELER'S ACTUAL PICKS, not a generic destination description — something like "X by day, Y by the end of the trip", grounded in what they actually selected, never invented.
-  3. Close with one sentence characterizing what KIND of traveler this specific selection suits — "built for someone who wants…" — not a recap of what's included.
-Address the traveler indirectly, not literal "you" throughout (the opening compliment already implies it — see the example). Never use travel-brochure clichés ("has beautiful beaches", "rich culture", "vibrant city"). Example, for an Edinburgh trip whose picks are Old Town sights plus Arthur's Seat and a Highlands day trip:
-  "Nice instinct choosing Edinburgh — medieval streets by day, volcanic hills and Highlands by the end of the trip. This itinerary is built for someone who wants a city that still feels a little wild."
+Write 2-3 sentences, no more, neutral and factual — about the destination
+and the traveler's actual picks, never the traveler themselves (Dec 2026,
+Gerry's Phase 1 page redesign: this REPLACES the old "Nice instinct
+choosing X" / "Great pick" / "Smart call" opener and the "built for
+someone who wants…" closer entirely — keep this in sync with
+SYSTEM_PROMPT's "summary" rule above, which got the same change):
+  1. One sentence establishing what this specific selection actually
+     covers, grounded in the real picks — not a generic destination
+     description.
+  2. A sentence built on real contrast or dynamic FROM THE TRAVELER'S
+     ACTUAL PICKS, not a generic destination description — something
+     like "X by day, Y by the end of the trip", grounded in what they
+     actually selected, never invented.
+Never use travel-brochure clichés ("has beautiful beaches", "rich culture", "vibrant city") or superlatives ("stunning", "must-see", "hidden gem"). Example, for an Edinburgh trip whose picks are Old Town sights plus Arthur's Seat and a Highlands day trip:
+  "A two-day Edinburgh itinerary built around the Old Town's medieval streets, with a shift toward Arthur's Seat and the Highlands on the second day."
 
 Reply with ONLY the summary text, nothing else — no markdown, no surrounding quotes."""
 

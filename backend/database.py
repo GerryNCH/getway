@@ -155,6 +155,23 @@ def init_db() -> None:
                 expires_at          TEXT NOT NULL
             );
 
+            -- Dec 2026 (Gerry, Build Your Own Trip country filter): a
+            -- destination's real country is essentially permanent (unlike
+            -- a gallery photo or hotel price), so it's cached long and
+            -- keyed on the destination name ALONE — not per (budget,
+            -- activity_types) like trip_candidates_cache — so "Rome,
+            -- low, food" and "Rome, high, shopping" share one lookup
+            -- instead of paying for the same real-world fact twice. See
+            -- places.resolve_destination_country.
+            CREATE TABLE IF NOT EXISTS destination_country_cache (
+                cache_key     TEXT PRIMARY KEY,   -- destination, lowercased/trimmed
+                destination   TEXT NOT NULL,
+                country_name  TEXT NOT NULL DEFAULT '',  -- '' if unresolved (still cached — see
+                country_code  TEXT NOT NULL DEFAULT '',  -- get_destination_country_cache)
+                created_at    TEXT NOT NULL,
+                expires_at    TEXT NOT NULL
+            );
+
             -- Homepage "Best places to visit this month" section — only 12
             -- possible keys (month names), and the same answer is correct
             -- for every visitor (seasonal patterns don't change year to
@@ -834,6 +851,37 @@ def init_db() -> None:
             print(f"[DB] One-time migration: deleted {cleared_stop_cache_15} stale stop_cache row(s) and "
                   f"blanked {stops_blanked_15} stop photo(s) across {routes_touched_15} route(s) still "
                   f"leaking the old Google Places key (key-leak fix round 2, v15)")
+
+        # Migration 16 (Dec 2026, Gerry's Build Your Own Trip live test):
+        # three real backend fixes shipped the same day this ran (the
+        # restaurant budget-fallback, hotel review-count weighting, and
+        # the destination-country filter for attraction/food search) all
+        # only take effect on a CACHE MISS — trip_candidates_cache and
+        # trip_hotel_cache both have a 30-day TTL (_TRIP_CACHE_TTL_DAYS),
+        # so any (city, budget, activity_types) combination already cached
+        # from before this deploy would keep silently serving the OLD,
+        # pre-fix results for up to a month, masking every one of these
+        # fixes for exactly the destinations Gerry just tested (Rome,
+        # China). Both tables are exclusively Build Your Own Trip's own
+        # cache (never read by the video-extraction pipeline — unlike
+        # stop_cache/itineraries, deliberately left untouched here), so
+        # wiping them entirely is zero-cost (no Google/Claude call) and
+        # safe: the next visitor for any given combination just pays the
+        # same one-time real search this already always does on a fresh
+        # destination.
+        _CACHE_RESET_MIGRATION_16 = "clear_trip_candidates_and_hotel_cache_for_dec18_byot_fixes"
+        already_applied_16 = conn.execute(
+            "SELECT 1 FROM _schema_migrations WHERE name = ?", (_CACHE_RESET_MIGRATION_16,)
+        ).fetchone()
+        if not already_applied_16:
+            cleared_candidates_16 = conn.execute("DELETE FROM trip_candidates_cache").rowcount
+            cleared_hotels_16 = conn.execute("DELETE FROM trip_hotel_cache").rowcount
+            conn.execute(
+                "INSERT INTO _schema_migrations (name, applied_at) VALUES (?, ?)",
+                (_CACHE_RESET_MIGRATION_16, datetime.utcnow().isoformat()),
+            )
+            print(f"[DB] One-time migration: cleared {cleared_candidates_16} trip_candidates_cache row(s) and "
+                  f"{cleared_hotels_16} trip_hotel_cache row(s) (Dec 18 Build Your Own Trip fixes, v16)")
 
         # Migration (Nov 2026, decision 1 follow-up): homepage_visits
         # launched minutes earlier without a date dimension, so "total
@@ -2603,6 +2651,54 @@ def save_car_rental_photo_cache(destination: str, url: str, attribution: dict | 
              now.isoformat(), expires_at.isoformat()),
         )
     print(f"[DB] Cached car rental photo for '{destination}' (expires {expires_at.date()})")
+
+
+def get_destination_country_cache(destination: str) -> dict | None:
+    """
+    Returns {"name": ..., "code": ...} cached for `destination`, or None if
+    there's no cache entry or it has expired. An unresolved destination IS
+    a valid cached result ({"name": "", "code": ""}) — only a None RETURN
+    means "go resolve it for real". Shares the same cache_key normalization
+    (_destination_photo_cache_key) as the other destination-level caches
+    above, keyed on destination name alone (not budget/activity_types).
+    """
+    key = _destination_photo_cache_key(destination)
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT country_name, country_code, expires_at FROM destination_country_cache WHERE cache_key = ?",
+            (key,),
+        ).fetchone()
+    if not row or row["expires_at"] < datetime.utcnow().isoformat():
+        return None
+    return {"name": row["country_name"] or "", "code": row["country_code"] or ""}
+
+
+def save_destination_country_cache(destination: str, country: dict, ttl_days: int = 36500) -> None:
+    """
+    Saves/overwrites the country cached for `destination`. country={"name":
+    "", "code": ""} caches a "couldn't resolve" result too, so an
+    unresolvable destination isn't re-queried on every single request.
+    ttl_days defaults to effectively-permanent (~100 years, same precedent
+    as save_month_destinations_cache) — a destination's real country isn't
+    the kind of fact that goes stale.
+    """
+    key = _destination_photo_cache_key(destination)
+    now = datetime.utcnow()
+    expires_at = now + timedelta(days=ttl_days)
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO destination_country_cache
+               (cache_key, destination, country_name, country_code, created_at, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(cache_key) DO UPDATE SET
+                   country_name = excluded.country_name,
+                   country_code = excluded.country_code,
+                   created_at = excluded.created_at,
+                   expires_at = excluded.expires_at""",
+            (key, destination, (country or {}).get("name", ""), (country or {}).get("code", ""),
+             now.isoformat(), expires_at.isoformat()),
+        )
+    print(f"[DB] Cached country for '{destination}': {(country or {}).get('code') or '(unresolved)'}")
 
 
 def get_month_destinations_cache(month: str) -> list[dict] | None:

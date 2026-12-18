@@ -727,10 +727,7 @@ def resolve_destination_country(destination: str) -> dict:
     `destination` (e.g. "Vienna, Austria", "Bari", "Cairo & Luxor") to its
     real country via the SAME Places lookup already used for v11's region
     validation (resolve_destination_place + the addressComponents country
-    component — see destination_matches_region above), so this costs
-    nothing new in API terms when called once per itinerary from
-    enrich_itinerary_with_photos: just one more Pro-tier Text Search call
-    alongside everything else already happening there.
+    component — see destination_matches_region above).
 
     Returns {"name": "", "code": ""} when Places has no confident match or
     the match has no country component — the frontend's iVisaUrl already
@@ -745,9 +742,24 @@ def resolve_destination_country(destination: str) -> dict:
     specific multi-city phrasing confuses a plain name search), and
     multi-LEG but single-COUNTRY is the overwhelmingly common case for
     this app's routes.
+
+    Dec 2026 (Gerry, Build Your Own Trip country filter): now backed by
+    database.destination_country_cache — a destination's real country is
+    effectively permanent, so after the first resolution for a given
+    destination string, every later call (visa-by-country on a repeat
+    route request, or the new per-candidates-request country filter in
+    main.py — different budgets/activity_types for the same city no
+    longer each pay for their own lookup) reads the cache instead of
+    making a new Places search. An unresolved result is cached too, so an
+    unresolvable destination isn't re-queried forever either.
     """
+    cached = database.get_destination_country_cache(destination)
+    if cached is not None:
+        return cached
     place = resolve_destination_place(destination)
-    return _country_from_place(place)
+    country = _country_from_place(place)
+    database.save_destination_country_cache(destination, country)
+    return country
 
 
 def _country_from_place(place: dict | None) -> dict:
@@ -767,6 +779,39 @@ def _country_from_place(place: dict | None) -> dict:
                 "code": (comp.get("shortText") or "").strip().upper(),
             }
     return {"name": "", "code": ""}
+
+
+def filter_places_by_destination_country(raw_places: list[dict], destination_country_code: str) -> list[dict]:
+    """
+    Drops any place whose own addressComponents country code doesn't
+    match destination_country_code. Real bug this fixes (Gerry, Dec 2026,
+    live test): a "China" Build Your Own Trip food search returned "Wo Hop
+    · Chinese Restaurant · Manhattan" — Google's Text Search textQuery
+    alone isn't geographically restrictive, so a cuisine-keyword match
+    ("Chinese restaurant") can outrank actual location with nothing else
+    constraining the search to the right country.
+
+    destination_country_code="" (couldn't be resolved — see
+    resolve_destination_country) skips filtering entirely, and a place
+    with no country component of its own is KEPT rather than dropped —
+    fails open in both directions, same permissive-unless-proven-wrong
+    philosophy as fits_budget above, so a geocoding gap never wipes out an
+    otherwise-legitimate destination's candidates.
+    """
+    if not destination_country_code:
+        return raw_places
+    kept = []
+    dropped_names = []
+    for p in raw_places:
+        code = _country_from_place(p).get("code", "")
+        if not code or code == destination_country_code:
+            kept.append(p)
+        else:
+            dropped_names.append(p.get("displayName", {}).get("text", "?"))
+    if dropped_names:
+        print(f"[Places] Dropped {len(dropped_names)} place(s) outside destination country "
+              f"{destination_country_code}: {', '.join(dropped_names[:10])}")
+    return kept
 
 
 def destination_search_city(destination: str) -> str:

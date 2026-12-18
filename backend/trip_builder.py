@@ -976,7 +976,55 @@ def _drop_implausible_stop_coordinates(days: list[dict]) -> None:
                 s["lng"] = None
 
 
-def assemble_days(attractions: list[dict], num_days: int, hotel: dict | None) -> list[dict]:
+def ensure_food_stop_per_day(days: list[dict], food_candidates: list[dict]) -> None:
+    """
+    Mutates `days` (assemble_days' own day_groups, before the hotel Stop
+    or _drop_implausible_stop_coordinates run) in place: for every day
+    with no 'food'-category stop, adds the nearest available
+    food_candidates item to that day.
+
+    Real bug this fixes (Gerry, Dec 2026, Rome live test): "food" was one
+    of the traveler's chosen interests, and the Dec 17 fix already makes
+    restaurants show up in the picker — but Build Your Own Trip is still
+    opt-in selection, so a traveler who picked attractions but never
+    personally ticked a restaurant card still got a route with zero food
+    stops despite explicitly asking for "food" as an interest. This
+    guarantees at least one per day instead, regardless of what got
+    manually selected.
+
+    food_candidates are TripCandidate-shaped dicts (category == 'food')
+    from the SAME cached candidate pool the traveler picked from in
+    /trip/candidates — see main.py's build_trip for where these come
+    from. Zero new Google cost in the common case (cache hit); this
+    function itself makes no network calls at all. A food candidate
+    already present among the day's own stops (the traveler DID pick one)
+    is never duplicated — each candidate is used at most once across the
+    whole itinerary.
+    """
+    if not food_candidates:
+        return
+    used_names = {s.get("name") for day in days for s in day.get("stops", [])}
+    available = [
+        c for c in food_candidates
+        if c.get("name") not in used_names and c.get("lat") is not None and c.get("lng") is not None
+    ]
+    for day in days:
+        if not available:
+            break
+        stops = day.get("stops", [])
+        if any(s.get("category") == "food" for s in stops):
+            continue
+        coords = [(s["lat"], s["lng"]) for s in stops if s.get("lat") is not None and s.get("lng") is not None]
+        if not coords:
+            continue  # no mappable stops to anchor near — don't guess a location for this day
+        center = cluster_center(coords)
+        available.sort(key=lambda c: _haversine_km(center, (c["lat"], c["lng"])))
+        chosen = available.pop(0)
+        stops.append(_candidate_dict_to_stop(chosen))
+
+
+def assemble_days(attractions: list[dict], num_days: int, hotel: dict | None,
+                   food_candidates: list[dict] | None = None) -> list[dict]:
     """
     Turns selected TripCandidate-shaped attraction dicts (+ optionally a
     Phase B TripHotelRecommendation-shaped hotel dict) into a list of
@@ -1000,6 +1048,14 @@ def assemble_days(attractions: list[dict], num_days: int, hotel: dict | None) ->
     than requested in the rare case where every day slot got claimed by a
     full-day attraction (see group_into_days) and regular attractions were
     still left over — those get their own extra day rather than being lost.
+
+    `food_candidates` (Dec 2026, Gerry's Rome live-test fix): optional
+    list of TripCandidate-shaped food-category dicts, not necessarily
+    selected by the traveler — when given, ensure_food_stop_per_day runs
+    BEFORE the implausible-coordinate sanity check below, so an injected
+    restaurant gets the exact same "too far from this day's other stops"
+    safety net as every hand-picked stop. None/[] (the default) skips
+    this entirely — unchanged behavior for any other caller.
     """
     day_groups = group_into_days(attractions, num_days)
     days: list[dict] = []
@@ -1017,6 +1073,9 @@ def assemble_days(attractions: list[dict], num_days: int, hotel: dict | None) ->
         # single empty Day 1 rather than returning an itinerary with zero
         # days at all.
         days = [{"day": 1, "label": "Day 1", "stops": []}]
+
+    if food_candidates:
+        ensure_food_stop_per_day(days, food_candidates)
 
     _drop_implausible_stop_coordinates(days)
     return days

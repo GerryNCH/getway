@@ -74,6 +74,7 @@ from places import (
     _ACTIVITY_TYPE_QUERY_TERMS, search_places_freetext, get_car_rental_photo_unsplash,
     backfill_stop_facts, apply_cached_stop_facts, destination_search_city,
     backfill_destination_country, resolve_gyg_location, _build_photo_url,
+    resolve_destination_country, filter_places_by_destination_country,
 )
 from trip_builder import (
     is_open as trip_place_is_open, filter_candidates_by_budget, curate_candidates,
@@ -869,6 +870,17 @@ def get_trip_candidates(req: TripCandidatesRequest):
     # attraction search (appended first) and an activity search correctly
     # keeps its "attraction" tag.
     raw_places = dedupe_places(raw_places)
+    # Real bug this fixes (Gerry, Dec 2026, live test): a "China" search
+    # returned "Wo Hop · Chinese Restaurant · Manhattan" — Google's Text
+    # Search textQuery alone isn't geographically restrictive. One extra
+    # Places lookup (resolve_destination_country — already used elsewhere
+    # for visa-by-country, reused here) resolves `city` to its real
+    # country, then every raw result outside that country is dropped
+    # before anything else sees them. Skips filtering entirely if the
+    # destination itself can't be resolved, rather than risk wiping out a
+    # genuine destination's candidates over a geocoding gap.
+    destination_country_code = resolve_destination_country(city).get("code", "")
+    raw_places = filter_places_by_destination_country(raw_places, destination_country_code)
     # filter_candidates_by_budget (not a flat fits_budget filter) buckets by
     # (_section, _activity_type) so a "food" search's budget fit is judged
     # only against other food results, and falls back to that bucket's
@@ -1208,7 +1220,22 @@ def build_trip(req: TripBuildRequest):
     # cache read/write above so the baked-in cached value stays date-less).
     hotel_dict = _with_fresh_hotel_dates(hotel_dict, city, req.days)
 
-    days = assemble_days(selected_dicts, req.days, hotel_dict)
+    # Dec 2026 (Gerry's Rome live-test fix): "food" was one of the
+    # traveler's chosen interests at the picker step, but selection there
+    # is opt-in, so a route can still end up with zero food stops if the
+    # traveler never personally ticked a restaurant. Guarantee at least
+    # one per day instead — reusing the SAME cached candidate list from
+    # /trip/candidates (zero new Google cost in the common case; this is
+    # just a database read, not a search) rather than running a fresh
+    # search here. Silently skipped if that cache has already expired by
+    # the time the traveler reaches this step (rare — same visit, minutes
+    # apart) or "food" wasn't one of their chosen interests at all.
+    food_candidates = []
+    if "food" in (req.activity_types or []):
+        cached_candidates = database.get_trip_candidates_cache(city, budget, req.activity_types) or []
+        food_candidates = [c for c in cached_candidates if c.get("category") == "food"]
+
+    days = assemble_days(selected_dicts, req.days, hotel_dict, food_candidates=food_candidates)
 
     car_recommended, car_note, car_cost_usd = recommend_car_rental(city)
     print(f"[TripBuilder] Car rental for {city}: recommended={car_recommended} (${car_cost_usd:.4f})")

@@ -639,6 +639,16 @@ class TripBuildRequest(BaseModel):
                                                  # category/photo_url/lat/lng)
                                                  # so Phase C needs no extra
                                                  # Places lookups.
+    activity_types: list[str] = []  # Dec 2026 — the SAME slugs the
+                                      # traveler chose at /trip/candidates
+                                      # (places._ACTIVITY_TYPE_QUERY_TERMS),
+                                      # round-tripped here so build_trip can
+                                      # look up that exact cached candidate
+                                      # list again (database.
+                                      # get_trip_candidates_cache) for the
+                                      # guaranteed-food-stop fix below —
+                                      # NOT used for any new Places search
+                                      # of its own.
 
 
 # ── Build Your Own Trip (Phase D: save + share) ──────────────────────────────

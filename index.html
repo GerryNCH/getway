@@ -1477,15 +1477,46 @@
     if (imgEl.parentNode) imgEl.replaceWith(wrapper);
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
-  // Same as imgFallback, but also removes a Wikimedia photo-credit link
-  // (see buildTripCandidateCardHtml/buildTripSearchResultCardHtml) if the
-  // <img> has one as its next sibling — a credit for a photo that failed
-  // to load and is about to be replaced by the plain icon would otherwise
-  // be left dangling over that icon, wrongly implying it's a Wikipedia
-  // photo. No-op (same as plain imgFallback) when there's no such sibling.
-  function imgFallbackClearCredit(imgEl, iconName, seed) {
+  // Build Your Own Trip candidate/search-result cards only (Dec 2026,
+  // Gerry: "emoji instead of the current icons, they're ugly") — NOT
+  // imgFallback/CAT_CONFIG above, which stay untouched for every other
+  // use on the site (route stops, etc.). Also removes a Wikimedia
+  // photo-credit link (see buildTripCandidateCardHtml/
+  // buildTripSearchResultCardHtml) if the <img> has one as its next
+  // sibling — a credit for a photo that failed to load and is about to
+  // be replaced by the emoji would otherwise be left dangling over it,
+  // wrongly implying it's a Wikipedia photo.
+  const BUILD_TRIP_CATEGORY_EMOJI = {
+    food: '🍝', beach: '🏖️', sight: '🏛️', activity: '🎟️', village: '🏘️', hotel: '🛏️',
+  };
+  // Finer-grained override from Google's own place_type text (e.g.
+  // "Church", "Park", "Shopping mall") when it says something more
+  // specific than the broad category bucket above. "temple" deliberately
+  // NOT matched here — Asian temples (e.g. Beijing's Temple of Heaven)
+  // would wrongly get the church emoji otherwise; she asked for ⛪
+  // specifically for "църква" (church), not temples generally.
+  const BUILD_TRIP_PLACE_TYPE_EMOJI = [
+    [/church|cathedral|mosque|synagogue/i, '⛪'],
+    [/park|garden/i, '🌳'],
+    [/shop|mall|market|store/i, '🛍️'],
+  ];
+  function buildTripEmojiFor(c) {
+    const placeType = (c && c.place_type) || '';
+    for (const [re, emoji] of BUILD_TRIP_PLACE_TYPE_EMOJI) {
+      if (re.test(placeType)) return emoji;
+    }
+    return BUILD_TRIP_CATEGORY_EMOJI[c && c.category] || '📍';
+  }
+  function buildTripImgFallback(imgEl, emoji, seed) {
+    if (!imgEl || imgEl.dataset.fallbackApplied) return;
+    imgEl.dataset.fallbackApplied = '1';
     const credit = imgEl.nextElementSibling;
-    imgFallback(imgEl, iconName, seed);
+    const wrapper = document.createElement('div');
+    wrapper.className = imgEl.className + ' media-placeholder flex items-center justify-center';
+    wrapper.style.cssText = imgEl.style.cssText;
+    wrapper.style.background = gradientFor(seed || emoji || 'x');
+    wrapper.innerHTML = `<span style="font-size:22px;line-height:1;">${emoji}</span>`;
+    if (imgEl.parentNode) imgEl.replaceWith(wrapper);
     if (credit && credit.tagName === 'A') credit.remove();
   }
   // CSS `background-image` never fires an error event on a bad URL — unlike
@@ -5739,11 +5770,10 @@
   function buildTripCandidateCardHtml(c, i) {
     const seed = slugify(c.name || ('candidate-' + i));
     const checked = _buildTripState.selected.has(i);
-    // Category-correct icon fallback (Dec 2026 fix) — was hardcoded
-    // 'map-pin' for every candidate regardless of what it actually is;
-    // CAT_CONFIG is the same category->icon map every other part of the
-    // site already uses (route stops, etc.).
-    const iconName = (CAT_CONFIG[c.category] || {}).icon || 'map-pin';
+    // Emoji fallback (Dec 2026 — Gerry asked for emoji over icons) based
+    // on category, with a finer place_type override where it applies —
+    // see buildTripEmojiFor above.
+    const emoji = buildTripEmojiFor(c);
     // Free Wikipedia photo fallback (Dec 2026) requires a small visible
     // credit per Wikimedia's license whenever photo_url actually came from
     // there — backend only ever sets photo_attribution_url in that case,
@@ -5782,7 +5812,7 @@
       <label class="flex items-center gap-3 bg-white bento-card rounded-2xl p-3 cursor-pointer">
         <input type="checkbox" data-idx="${i}" ${checked ? 'checked' : ''} onchange="toggleBuildTripCandidate(${i})" class="w-5 h-5 rounded-md accent-[#8B5CF6] flex-shrink-0">
         <div class="w-14 h-14 rounded-xl flex-shrink-0 overflow-hidden relative" style="background:${gradientFor(seed)}">
-          <img src="${c.photo_url || ''}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="imgFallbackClearCredit(this,'${iconName}','${seed}')">
+          <img src="${c.photo_url || ''}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="buildTripImgFallback(this,'${emoji}','${seed}')">
           ${wikiCredit}
         </div>
         <div class="flex-1 min-w-0">
@@ -5889,14 +5919,14 @@
   }
   function buildTripSearchResultCardHtml(c, i) {
     const seed = slugify(c.name || ('search-' + i));
-    const iconName = (CAT_CONFIG[c.category] || {}).icon || 'map-pin';
+    const emoji = buildTripEmojiFor(c);
     const wikiCredit = c.photo_attribution_url
       ? `<a href="${escapeHtml(c.photo_attribution_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="absolute bottom-0 right-0 bg-black/55 text-white text-[8px] leading-tight px-1 rounded-tl">Photo: Wikimedia</a>`
       : '';
     return `
       <div class="flex items-center gap-3 bg-white bento-card rounded-2xl p-3">
         <div class="w-14 h-14 rounded-xl flex-shrink-0 overflow-hidden relative" style="background:${gradientFor(seed)}">
-          <img src="${c.photo_url || ''}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="imgFallbackClearCredit(this,'${iconName}','${seed}')">
+          <img src="${c.photo_url || ''}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="buildTripImgFallback(this,'${emoji}','${seed}')">
           ${wikiCredit}
         </div>
         <div class="flex-1 min-w-0">
@@ -5998,6 +6028,7 @@
           people: _buildTripState.people,
           budget: _buildTripState.budget,
           selected_attractions: _buildTripState.selectedAttractions,
+          activity_types: _buildTripState.activityTypes,
         })
       });
       if (!res.ok) {

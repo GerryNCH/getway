@@ -56,9 +56,13 @@ import json
 import math
 import re
 import statistics
+from concurrent.futures import ThreadPoolExecutor
 
 import anthropic
-from places import photo_url_from_places_photos, best_photo_name, best_fresh_unsplash_photo, _facts_from_place, _is_free_by_type
+from places import (
+    photo_url_from_places_photos, best_photo_name, best_fresh_unsplash_photo, _facts_from_place, _is_free_by_type,
+    _city_label_from_components, wikipedia_photo_for_place,
+)
 from ai_analyzer import _booking_affiliate_url, _expedia_affiliate_url
 
 _client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
@@ -168,6 +172,69 @@ def fits_budget(place: dict, budget: str) -> bool:
     return price_level in _PRICE_LEVEL_BY_TIER.get(budget, set())
 
 
+# Ordinal rank of each Places (New) priceLevel value, cheapest first — used
+# only by filter_candidates_by_budget's fallback below, to pick the
+# CHEAPEST excluded places when a whole section would otherwise come back
+# empty (never "fall back to a random expensive one").
+_PRICE_LEVEL_RANK = {
+    "PRICE_LEVEL_FREE": 0,
+    "PRICE_LEVEL_INEXPENSIVE": 1,
+    "PRICE_LEVEL_MODERATE": 2,
+    "PRICE_LEVEL_EXPENSIVE": 3,
+    "PRICE_LEVEL_VERY_EXPENSIVE": 4,
+}
+
+
+def filter_candidates_by_budget(open_places: list[dict], budget: str) -> list[dict]:
+    """
+    Real bug this fixes (Gerry, Dec 2026): Rome, "food" interest, medium
+    budget -> zero restaurants in the final route. fits_budget() above
+    lets a place through unconditionally whenever Google sets NO
+    priceLevel at all — true for nearly every attraction/activity — but
+    applies a strict tier check whenever Google DOES set one, and
+    priceLevel is the one field Google reliably sets for restaurants
+    specifically (its own docstring above: "really meant for restaurants/
+    bars/hotels"). In a touristy city centre, nearby restaurants often get
+    tagged EXPENSIVE, so a plain fits_budget filter can zero out an entire
+    "food" search even when a cheaper restaurant existed right next to it
+    in the same raw results — and even when it didn't, showing nothing is
+    worse than showing the best (cheapest) option actually available.
+
+    Buckets `open_places` by (_section, _activity_type) — so a "food"
+    search is judged only against other food results, never against
+    attractions — and applies fits_budget() per bucket. Only for a bucket
+    that comes back completely empty despite having raw candidates does
+    this fall back to including that bucket's CHEAPEST-priced places
+    instead of dropping the category outright (never "only expensive when
+    cheaper exists": the fallback always sorts ascending by price rank
+    first). Attractions/activities almost never hit the fallback path at
+    all, since they almost never carry a priceLevel in the first place —
+    this changes nothing for them.
+    """
+    from collections import defaultdict
+    buckets: dict[tuple, list[dict]] = defaultdict(list)
+    for p in open_places:
+        key = (p.get("_section", "attraction"), p.get("_activity_type", ""))
+        buckets[key].append(p)
+
+    out: list[dict] = []
+    for places_in_bucket in buckets.values():
+        fitted = [p for p in places_in_bucket if fits_budget(p, budget)]
+        if fitted:
+            out.extend(fitted)
+            continue
+        priced = [p for p in places_in_bucket if p.get("priceLevel")]
+        if not priced:
+            continue  # genuinely nothing in this bucket, priced or not
+        priced.sort(key=lambda p: _PRICE_LEVEL_RANK.get(p.get("priceLevel", ""), 99))
+        cheapest_rank = _PRICE_LEVEL_RANK.get(priced[0].get("priceLevel", ""), 99)
+        cheapest = [p for p in priced if _PRICE_LEVEL_RANK.get(p.get("priceLevel", ""), 99) == cheapest_rank]
+        print(f"[TripBuilder] Budget filter left 0 of {len(places_in_bucket)} places for a bucket — "
+              f"falling back to its {len(cheapest)} cheapest-priced place(s) instead of showing none")
+        out.extend(cheapest)
+    return out
+
+
 def _place_to_candidate_dict(place: dict, description: str = "", category: str = "sight",
                               section: str = "attraction", estimated_price: str = "",
                               is_free: bool | None = None, is_full_day: bool = False) -> dict:
@@ -186,6 +253,13 @@ def _place_to_candidate_dict(place: dict, description: str = "", category: str =
     takes most/all of a day to visit (theme park, day-trip island, major
     hike, etc.) — see group_into_days. Always False on the AI-failure
     fallback path (no AI judgment available then).
+
+    photo_url/photo_attribution_url are left empty here on purpose (see the
+    Dec 2026 cost-fix comment below) — curate_candidates fills them in
+    afterwards, in one batched/parallel pass over the whole candidate list
+    via _enrich_with_wikipedia_photos, rather than one-by-one here (a
+    network call per candidate inside this function would run serially and
+    add real latency to an already-slow endpoint).
     """
     loc = place.get("location") or {}
     # Fix (Dec 2026, Gerry's Google Places cost report): the picker shows
@@ -202,6 +276,7 @@ def _place_to_candidate_dict(place: dict, description: str = "", category: str =
     # which was already resolved just once, unchanged).
     photo_ref = best_photo_name(place.get("photos", []))
     photo_url = ""
+    photo_attribution_url = ""
     name = place.get("displayName", {}).get("text", "")
     # Task 8: place_type/address/area_label/opening_hours_weekly (plus
     # rating/user_rating_count/price_level, which this dict already had)
@@ -215,6 +290,8 @@ def _place_to_candidate_dict(place: dict, description: str = "", category: str =
         "category": category,
         "photo_url": photo_url,
         "photo_ref": photo_ref,
+        "photo_attribution_url": photo_attribution_url,
+        "city_label": _city_label_from_components(place),
         "rating": facts["rating"],
         "user_rating_count": facts["user_rating_count"],
         "price_level": facts["price_level"],
@@ -385,6 +462,7 @@ def curate_candidates(destination: str, raw_places: list[dict]) -> tuple[list[di
                       f"for it (can't be placed on the map or trusted as being in {destination})")
                 continue
             candidates.append(candidate)
+        _enrich_with_wikipedia_photos(candidates, destination)
         return candidates, cost_usd
 
     except Exception as e:
@@ -405,7 +483,34 @@ def curate_candidates(destination: str, raw_places: list[dict]) -> tuple[list[di
         # Same coordinate-less filter as the AI-success path above — a
         # candidate Places couldn't geolocate is dropped here too, not just
         # on the happy path.
-        return [c for c in fallback_candidates if c["lat"] is not None and c["lng"] is not None], cost_usd
+        fallback_result = [c for c in fallback_candidates if c["lat"] is not None and c["lng"] is not None]
+        _enrich_with_wikipedia_photos(fallback_result, destination)
+        return fallback_result, cost_usd
+
+
+def _enrich_with_wikipedia_photos(candidates: list[dict], city: str) -> None:
+    """
+    Mutates `candidates` in place, filling photo_url/photo_attribution_url
+    via the free Wikipedia fallback (places.wikipedia_photo_for_place) —
+    see that function's docstring for the lookup itself and its caveats.
+    Run once, in parallel (network-bound, so threads are the right tool —
+    same pattern main.py already uses for the per-activity-type Places
+    searches), over the WHOLE candidate list after AI curation, never
+    per-candidate inside _place_to_candidate_dict: that would run each
+    lookup serially and add real latency to an endpoint that's already
+    slow (15-24s of Haiku curation alone per the timing comment above).
+    Never raises — wikipedia_photo_for_place's own contract already
+    guarantees ("", "") on any failure, so a lookup that fails just leaves
+    that candidate with no photo (same as before this fix — falls back to
+    the category icon on the frontend).
+    """
+    if not candidates:
+        return
+    with ThreadPoolExecutor(max_workers=min(len(candidates), 10)) as pool:
+        results = list(pool.map(lambda c: wikipedia_photo_for_place(c["name"], city), candidates))
+    for c, (photo_url, attribution_url) in zip(candidates, results):
+        c["photo_url"] = photo_url
+        c["photo_attribution_url"] = attribution_url
 
 
 # ── Phase B: hotel selection ─────────────────────────────────────────────
@@ -491,7 +596,8 @@ def pick_hotel(hotels: list[dict], budget: str, anchor: tuple[float, float] | No
 
     A hotel with no priceLevel at all (common — Places doesn't always set
     it for lodging) is treated as a neutral fit rather than penalized or
-    guessed at, and ranked purely by rating in that case — honest
+    guessed at, and ranked by rating weighted by review count in that
+    case (see sort_key below) — honest
     uncertainty beats a false-precision price match.
 
     `anchor` should be the same (lat, lng) center passed to
@@ -532,7 +638,17 @@ def pick_hotel(hotels: list[dict], budget: str, anchor: tuple[float, float] | No
         price_level = h.get("priceLevel", "")
         rank = _HOTEL_PRICE_RANK.get(price_level, target_rank)  # unknown price → neutral fit
         rating = h.get("rating", 0) or 0
-        return (far, abs(rank - target_rank), -rating)
+        reviews = h.get("userRatingCount", 0) or 0
+        # Real bug fixed here (Gerry, Dec 2026, China test): a 4.9-rated/
+        # 23-review hotel was chosen over much better-attested nearby
+        # options, because this used to rank on raw rating alone with no
+        # regard for how many people that rating actually represents.
+        # Weight rating by review volume instead — same prominence formula
+        # already used elsewhere in this codebase (main.py's candidate-
+        # payload cap) — so a handful of 5-star/single-digit-review hotels
+        # can no longer outrank a well-reviewed one on rating alone.
+        prominence = rating * math.log(reviews + 1)
+        return (far, abs(rank - target_rank), -prominence)
 
     eligible.sort(key=sort_key)
     return eligible[0]

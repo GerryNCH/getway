@@ -495,6 +495,27 @@ class TripCandidate(BaseModel):
                                  # alongside it — same rule
                                  # ai_analyzer.py's video-extraction prompt
                                  # already applies to AI-generated routes.
+    city_label: str = ""  # The actual city/locality from Places'
+                            # addressComponents (NOT area_label above, which
+                            # is deliberately a neighbourhood) — Dec 2026
+                            # fix: for a country-wide destination (e.g.
+                            # "China") the picker's candidates can span
+                            # several distant cities with nothing on the
+                            # card showing which is which, so a traveler
+                            # picking "one nearby region" has no way to
+                            # tell. Shown on each candidate card in the
+                            # picker UI; "" when Places has no locality
+                            # component for this place.
+    photo_attribution_url: str = ""  # Wikipedia page URL for this
+                                       # candidate's photo_url, ONLY when
+                                       # that photo came from the free
+                                       # Wikipedia fallback (never set for a
+                                       # real Google photo) — required by
+                                       # Wikimedia's license: the frontend
+                                       # shows a small "Photo: Wikimedia"
+                                       # credit linking here. Empty when
+                                       # photo_url is "" or came from
+                                       # elsewhere.
 
 
 class TripCandidatesRequest(BaseModel):

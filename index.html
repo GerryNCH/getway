@@ -1519,6 +1519,22 @@
     if (imgEl.parentNode) imgEl.replaceWith(wrapper);
     if (credit && credit.tagName === 'A') credit.remove();
   }
+  // Dec 2026 (Gerry: built-itinerary stop card — "either a real photo or
+  // nothing, not a plain icon-on-color box") — used ONLY by
+  // renderAiStopCard's regular (non-hotel) stop card, where the photo
+  // block itself is already skipped at render time when stop.photo_url
+  // is empty (see there); this handles the OTHER case, a photo_url that
+  // looked valid but failed to actually load — removes the whole photo
+  // wrapper (not just the <img>) so the card ends up exactly like a
+  // stop that never had a photo_url to begin with, rather than showing
+  // an empty colored box. Scoped to this one card type — every other
+  // card's existing icon fallback (hotel cards, Build Your Own Trip
+  // cards) is unchanged.
+  function imgFallbackRemove(imgEl) {
+    if (!imgEl || imgEl.dataset.fallbackApplied) return;
+    imgEl.dataset.fallbackApplied = '1';
+    if (imgEl.parentNode) imgEl.parentNode.remove();
+  }
   // CSS `background-image` never fires an error event on a bad URL — unlike
   // an <img>'s onerror, a broken background-image just silently renders as
   // blank/transparent. Used for the few spots (AI-route hero bg) that need
@@ -4092,9 +4108,10 @@
       <button data-maps-url="${mapsUrl}" onclick="window.open(this.dataset.mapsUrl,'_blank')" class="btn-interactive absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-white shadow flex items-center justify-center">
         <i data-lucide="map-pin" class="w-4 h-4 text-[#6D28D9]"></i>
       </button>
+      ${stop.photo_url ? `
       <div class="relative w-full h-44 overflow-hidden" style="background:${gradientFor(seed)}">
-        <img src="${stop.photo_url || ''}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="imgFallback(this,'${cfg.icon}','${seed}')">
-      </div>
+        <img src="${stop.photo_url}" alt="" class="absolute inset-0 w-full h-full object-cover" onerror="imgFallbackRemove(this)">
+      </div>` : ''}
       <div class="p-5">
         <div class="flex items-start gap-2 mb-1">
           <i data-lucide="${cfg.icon}" class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:${cfg.color}"></i>

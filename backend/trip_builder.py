@@ -506,8 +506,17 @@ def _enrich_with_wikipedia_photos(candidates: list[dict], city: str) -> None:
     """
     if not candidates:
         return
+    # Dec 2026 fix (Gerry, live test): was passing the SAME broad `city`
+    # (the traveler's typed destination, e.g. "China" — a whole country)
+    # to every candidate. Each candidate already carries its own accurate
+    # city_label (e.g. "Beijing", set in _place_to_candidate_dict) — use
+    # that instead, falling back to the broad destination only for a
+    # candidate Places didn't resolve a locality for at all.
     with ThreadPoolExecutor(max_workers=min(len(candidates), 10)) as pool:
-        results = list(pool.map(lambda c: wikipedia_photo_for_place(c["name"], city), candidates))
+        results = list(pool.map(
+            lambda c: wikipedia_photo_for_place(c["name"], c.get("city_label") or city),
+            candidates,
+        ))
     for c, (photo_url, attribution_url) in zip(candidates, results):
         c["photo_url"] = photo_url
         c["photo_attribution_url"] = attribution_url

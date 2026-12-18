@@ -1688,13 +1688,27 @@ def wikipedia_photo_for_place(name: str, city: str = "") -> tuple[str, str]:
     written in), so watch the hit rate after this ships and roll back to
     icon-only if it disappoints.
 
-    Two-step lookup: (1) MediaWiki's opensearch API resolves `name` (plus
-    `city` for disambiguation, e.g. so a generic name like "Central Park"
-    doesn't need to mean New York) to the single best-matching article
-    title — far more forgiving of an imperfect Google Places display name
-    than calling the summary endpoint on that name directly; (2) the REST
-    summary API for that resolved title gives a thumbnail + the page's
-    own URL (for the required Wikimedia photo credit).
+    Dec 2026 fix (Gerry, live test: Temple of Heaven got no Wikipedia
+    photo on a China trip) — confirmed live against the real Wikipedia
+    API: opensearch is stricter about title matching than expected.
+    Appending ANY extra word — even the CORRECT city — can push a
+    well-known, uniquely-named landmark's search off its own article
+    entirely ("Yu Garden Shanghai" returns NOTHING; bare "Yu Garden"
+    resolves perfectly). And the ORIGINAL bug here was worse still: this
+    function used to always get the traveler's typed destination as
+    `city` ("China" — a whole country, not a specific city), which is
+    actively wrong far more often than it helps ("Temple of Heaven
+    China" also returns nothing; "Temple of Heaven Beijing" works).
+
+    So: try the bare NAME first — true for the large majority of named
+    attractions/restaurants, which already have clean, unique Wikipedia
+    titles close to their real name — and only fall back to appending
+    `city` as a SECOND attempt if that finds nothing at all, to still
+    help a genuinely generic name (e.g. "Central Park") land on the
+    right one. (1) MediaWiki's opensearch API resolves a query to the
+    single best-matching article title; (2) the REST summary API for
+    that resolved title gives a thumbnail + the page's own URL (for the
+    required Wikimedia photo credit).
 
     Returns (photo_url, wikipedia_page_url), both "" on ANY failure,
     disambiguation page, or missing thumbnail — same never-raises
@@ -1706,20 +1720,16 @@ def wikipedia_photo_for_place(name: str, city: str = "") -> tuple[str, str]:
     if not name:
         return "", ""
     try:
-        query = f"{name} {city}".strip() if city else name
-        resp = requests.get(
-            _WIKIPEDIA_OPENSEARCH_URL,
-            params={"action": "opensearch", "search": query, "limit": 1, "namespace": 0, "format": "json"},
-            timeout=_WIKIPEDIA_REST_TIMEOUT,
-            headers={"User-Agent": "GetWay/1.0 (gogetway.com)"},
-        )
-        if resp.status_code != 200:
+        queries = [name]
+        if city and city.strip().lower() != name.strip().lower():
+            queries.append(f"{name} {city}".strip())
+        title = ""
+        for query in queries:
+            title = _wikipedia_opensearch_title(query)
+            if title:
+                break
+        if not title:
             return "", ""
-        result = resp.json()
-        titles = result[1] if len(result) > 1 else []
-        if not titles:
-            return "", ""
-        title = titles[0]
 
         resp = requests.get(
             _WIKIPEDIA_SUMMARY_URL_TMPL.format(title=urllib.parse.quote(title.replace(" ", "_"))),
@@ -1739,6 +1749,25 @@ def wikipedia_photo_for_place(name: str, city: str = "") -> tuple[str, str]:
     except Exception as e:
         print(f"[Wikipedia] Photo lookup failed for '{name}' (non-fatal, falls back to icon): {type(e).__name__}: {e}")
         return "", ""
+
+
+def _wikipedia_opensearch_title(query: str) -> str:
+    """
+    Single opensearch call -> the best-matching article title, or "" on
+    no match/any failure. Split out of wikipedia_photo_for_place so that
+    function can try more than one query (bare name, then name+city).
+    """
+    resp = requests.get(
+        _WIKIPEDIA_OPENSEARCH_URL,
+        params={"action": "opensearch", "search": query, "limit": 1, "namespace": 0, "format": "json"},
+        timeout=_WIKIPEDIA_REST_TIMEOUT,
+        headers={"User-Agent": "GetWay/1.0 (gogetway.com)"},
+    )
+    if resp.status_code != 200:
+        return ""
+    result = resp.json()
+    titles = result[1] if len(result) > 1 else []
+    return titles[0] if titles else ""
 
 
 def get_car_rental_photo_unsplash(destination: str) -> tuple[str, UnsplashAttribution | None]:

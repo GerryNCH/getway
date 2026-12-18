@@ -76,7 +76,7 @@ from places import (
     backfill_destination_country, resolve_gyg_location, _build_photo_url,
 )
 from trip_builder import (
-    is_open as trip_place_is_open, fits_budget, curate_candidates,
+    is_open as trip_place_is_open, filter_candidates_by_budget, curate_candidates,
     cluster_center, pick_hotel, hotel_to_recommendation_dict,
     assemble_days, recommend_car_rental, dedupe_places, group_into_days,
 )
@@ -798,7 +798,7 @@ def get_trip_candidates(req: TripCandidatesRequest):
     Search per requested activity type (places.search_activities_by_type —
     e.g. "nightlife", "history"), deduplicated (trip_builder.dedupe_places)
     so the AI curation pass never sees the same place twice. Filtered for
-    open/budget-fit (trip_builder.is_open / fits_budget), then run through
+    open/budget-fit (trip_builder.is_open / filter_candidates_by_budget), then run through
     an AI curation pass (trip_builder.curate_candidates) that drops
     junk/duplicates and rewrites descriptions in site tone. Cached by
     (city, budget, activity_types) — see
@@ -855,19 +855,27 @@ def get_trip_candidates(req: TripCandidatesRequest):
     raw_places = search_attractions_broad(city)
     for p in raw_places:
         p["_section"] = "attraction"
+        p["_activity_type"] = ""
     if activity_types:
         with ThreadPoolExecutor(max_workers=len(activity_types)) as pool:
             results = pool.map(lambda t: search_activities_by_type(city, t), activity_types)
         for activity_type, activity_places in zip(activity_types, results):
             for p in activity_places:
                 p["_section"] = "activity"
+                p["_activity_type"] = activity_type
             raw_places += activity_places
     _t_places_done = time.time()
     # Order-preserving/first-occurrence-wins — a place found by both the
     # attraction search (appended first) and an activity search correctly
     # keeps its "attraction" tag.
     raw_places = dedupe_places(raw_places)
-    fitted = [p for p in raw_places if trip_place_is_open(p) and fits_budget(p, budget)]
+    # filter_candidates_by_budget (not a flat fits_budget filter) buckets by
+    # (_section, _activity_type) so a "food" search's budget fit is judged
+    # only against other food results, and falls back to that bucket's
+    # cheapest-priced places rather than dropping it to zero — see its own
+    # docstring for the Rome "zero restaurants" bug this fixes.
+    open_places = [p for p in raw_places if trip_place_is_open(p)]
+    fitted = filter_candidates_by_budget(open_places, budget)
     _CURATION_PAYLOAD_CAP = 60
     if len(fitted) > _CURATION_PAYLOAD_CAP:
         fitted.sort(key=lambda p: p.get("rating", 0) * math.log(p.get("userRatingCount", 0) + 1), reverse=True)
@@ -2760,6 +2768,54 @@ def admin_list_approved():
 def admin_stats():
     """Counts for the admin panel's Statistics tab."""
     return database.get_stats()
+
+
+# Google's own published pricing for the two Places API (New) SKUs this
+# backend actually calls (developers.google.com/maps/billing-and-pricing/
+# pricing, confirmed Dec 2026) — first-tier price (up to 100,000 calls/
+# month), which is the tier GetWay is nowhere close to leaving:
+#   - "Place Details Photos" (Enterprise, GetPhotoMedia): 1,000 free/mo,
+#     then $7.00/1000 = $0.007/call.
+#   - "Text Search Pro" (SearchText): 5,000 free/mo, then $32.00/1000 =
+#     $0.032/call — same constant already used everywhere else in this
+#     file for Places Text Search cost estimates. Approximation: a few of
+#     GetWay's SearchText calls (Build Your Own Trip's attraction/hotel
+#     search, which also requests rating/priceLevel) are actually on the
+#     pricier Enterprise SKU (1,000 free/mo, $35/1000) — this dashboard
+#     blends everything into Pro-tier numbers for simplicity, which is
+#     the common case by call volume (every video-route stop lookup).
+#     Real total can run slightly above this estimate; the exact number
+#     is always the Billing console link below, never computed here.
+_GOOGLE_PHOTO_OVERAGE_COST_PER_CALL_USD = 0.007
+_GOOGLE_SEARCH_OVERAGE_COST_PER_CALL_USD = 0.032
+_GOOGLE_PHOTO_FREE_CAP_PER_MONTH = 1000
+_GOOGLE_SEARCH_FREE_CAP_PER_MONTH = 5000
+# Gerry's own daily quota cap in Google Cloud Console (Dec 2026,
+# "GetPhotoMediaRequest per day") — mirrored here ONLY for display
+# alongside today's count; not enforced in code, Google enforces it.
+_GOOGLE_PHOTO_DAILY_CAP = 30
+
+
+@app.get("/admin/api-usage", dependencies=[Depends(verify_admin_secret)])
+def admin_api_usage():
+    """
+    Dec 2026 (Gerry, after the key-leak cleanup) — read-only usage
+    dashboard for admin.html's top banner: today's/this month's Google
+    Places call counts (GetWay's own counters — see
+    database.increment_api_usage, called from places._record_api_usage
+    at the 4 real Places call sites) plus an approximate overage cost.
+    Zero Google calls, zero Google Billing API access — this reads only
+    GetWay's own database. "approx_overage_cost_usd" is a rough estimate
+    (see the pricing comment above); the exact bill is always the
+    Billing console link in the same banner, never this endpoint.
+    """
+    return database.get_api_usage_summary(
+        photo_daily_cap=_GOOGLE_PHOTO_DAILY_CAP,
+        photo_free_cap_per_month=_GOOGLE_PHOTO_FREE_CAP_PER_MONTH,
+        search_free_cap_per_month=_GOOGLE_SEARCH_FREE_CAP_PER_MONTH,
+        photo_overage_cost_per_call_usd=_GOOGLE_PHOTO_OVERAGE_COST_PER_CALL_USD,
+        search_overage_cost_per_call_usd=_GOOGLE_SEARCH_OVERAGE_COST_PER_CALL_USD,
+    )
 
 
 @app.get("/admin/export", dependencies=[Depends(verify_admin_secret)])

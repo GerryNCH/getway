@@ -108,6 +108,13 @@
     </div>
   </div>
 
+  <!-- Dec 2026 (Gerry, after the key-leak cleanup) — always-visible Google
+       usage banner, independent of which tab is active (unlike tab-content
+       below, which loadTab() overwrites). Filled once by
+       loadGoogleUsageBanner() right after a successful login — see that
+       function and GET /admin/api-usage in main.py. -->
+  <div id="google-usage-banner" class="max-w-5xl mx-auto px-6 pt-4 text-xs text-gray-500 flex flex-wrap items-center gap-x-4 gap-y-1"></div>
+
   <div id="tab-content" class="max-w-5xl mx-auto px-6 py-8"></div>
 </div>
 
@@ -196,6 +203,7 @@ async function tryLogin(pw) {
     document.getElementById("login-screen").classList.add("hidden");
     document.getElementById("app-screen").classList.remove("hidden");
     loadTab("pending");
+    loadGoogleUsageBanner();
   } catch (e) {
     document.getElementById("login-error").textContent = "Couldn't sign in — wrong password, or the server is still waking up. Try again in a few seconds.";
     document.getElementById("login-error").classList.remove("hidden");
@@ -288,6 +296,31 @@ async function loadTab(tab) {
 }
 
 function escapeHtml(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+// Dec 2026 (Gerry, after the key-leak cleanup) — always-visible Google
+// usage banner (see the #google-usage-banner div above). Loaded once
+// right after login, not per-tab — the numbers don't need to be
+// live-refreshing, just visible. Fails quietly (small gray note) rather
+// than breaking the rest of the panel if GET /admin/api-usage errors.
+async function loadGoogleUsageBanner() {
+  const el = document.getElementById("google-usage-banner");
+  if (!el) return;
+  try {
+    const u = await apiGet("/admin/api-usage");
+    el.innerHTML = `
+      <span>Google снимки днес: <strong>${u.photos_today}</strong> / ${u.photos_today_cap}</span>
+      <span class="text-gray-300">·</span>
+      <span>Снимки този месец: <strong>${u.photos_this_month}</strong> / ${u.photos_month_free_cap} безплатни</span>
+      <span class="text-gray-300">·</span>
+      <span>Търсения този месец: <strong>${u.searches_this_month}</strong></span>
+      <span class="text-gray-300">·</span>
+      <span>Приблизителна цена над лимита: <strong>$${u.approx_overage_cost_usd.toFixed(2)}</strong></span>
+      <a href="https://console.cloud.google.com/billing/01C96B-870591-D85D13?authuser=2" target="_blank" rel="noopener" class="underline text-[#6D28D9] ml-1">Виж точната сметка ↗</a>
+    `;
+  } catch (e) {
+    el.innerHTML = `<span class="text-gray-400">Google usage unavailable</span>`;
+  }
+}
 
 // ── Statistics tab ──────────────────────────────────────────────────
 function renderStats(stats) {

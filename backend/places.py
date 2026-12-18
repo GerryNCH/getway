@@ -81,6 +81,29 @@ BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "https://getway-production.up.r
 _PLACE_PHOTO_CONTENT_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 
 
+def _record_api_usage(metric: str) -> None:
+    """
+    Dec 2026 (Gerry's Google-usage dashboard, after the key-leak cleanup
+    + her own 30/day Cloud Console cap on GetPhotoMedia) — called right
+    before EVERY actual Google Places HTTP request this backend makes,
+    at all 4 call sites below (_search_places, _text_search,
+    search_hotels_near's own POST, and _cache_photo_to_volume's GET) —
+    confirmed earlier this is the complete set; there is no other Google
+    call site in this file or anywhere else in the backend. metric is
+    "search" for the 3 SearchText sites, "photo" for the one
+    GetPhotoMedia site. Counted once per attempt, including retries —
+    a retried request that actually reaches Google counts against
+    Google's own quota too, so undercounting retries here would make
+    this dashboard read falsely safe. Swallows its own errors (a
+    counting bug must never block or fail the real Places call it's
+    just trying to track) — see database.increment_api_usage.
+    """
+    try:
+        database.increment_api_usage(metric)
+    except Exception as e:
+        print(f"[Places] _record_api_usage('{metric}') failed (non-fatal, Places call proceeds): {e}")
+
+
 def _build_photo_media_url(photo_name: str, max_width: int = 1600) -> str:
     return (
         f"https://places.googleapis.com/v1/{photo_name}/media"
@@ -128,6 +151,7 @@ def _cache_photo_to_volume(media_url: str, _retries: int = 2) -> str:
     for attempt in range(_retries):
         is_last_attempt = attempt == _retries - 1
         try:
+            _record_api_usage("photo")
             resp = requests.get(media_url, timeout=10)
             if resp.status_code != 200 or not resp.content:
                 if not is_last_attempt:
@@ -221,6 +245,7 @@ def _search_places(query: str, max_results: int = 1, _retries: int = 2) -> list[
     for attempt in range(_retries):
         is_last_attempt = attempt == _retries - 1
         try:
+            _record_api_usage("search")
             resp = requests.post(
                 SEARCH_URL,
                 json={"textQuery": query, "maxResultCount": max_results},
@@ -317,6 +342,7 @@ def _text_search(query: str, field_mask: str, max_results: int = 20, _retries: i
     for attempt in range(_retries):
         is_last_attempt = attempt == _retries - 1
         try:
+            _record_api_usage("search")
             resp = requests.post(
                 SEARCH_URL,
                 json={"textQuery": query, "maxResultCount": max_results},
@@ -473,6 +499,7 @@ def search_hotels_near(lat: float, lng: float, city: str, radius_meters: int = 4
     for attempt in range(_retries):
         is_last_attempt = attempt == _retries - 1
         try:
+            _record_api_usage("search")
             resp = requests.post(
                 SEARCH_URL,
                 json=body,
@@ -1134,6 +1161,29 @@ def _is_likely_paid_by_type(place: dict, stop_name: str = "") -> bool:
     return False
 
 
+def _city_label_from_components(place: dict) -> str:
+    """
+    Pulls the actual city/town name out of Places' addressComponents —
+    deliberately NOT the same thing as _area_label_from_components below
+    (that one is a neighbourhood on purpose, e.g. "Trastevere"). Added
+    Dec 2026 for Build Your Own Trip's candidate picker: a country-wide
+    destination (e.g. "China") can return candidates spread across many
+    distant cities with no indication on the card of which city each one
+    is in, so a traveler trying to keep their picks in "1-2 nearby
+    regions" has nothing to go on. Prefers a true "locality" component;
+    falls back to "administrative_area_level_2" (county/prefecture-level,
+    covers small towns Places doesn't tag with a locality) then
+    "administrative_area_level_1" (province/state, last resort for a
+    rural place with neither). Returns "" when Places has none of these.
+    """
+    components = place.get("addressComponents") or []
+    for wanted in ("locality", "administrative_area_level_2", "administrative_area_level_1"):
+        for comp in components:
+            if wanted in (comp.get("types") or []):
+                return (comp.get("longText") or comp.get("shortText") or "").strip()
+    return ""
+
+
 def _area_label_from_components(place: dict) -> str:
     """
     Pulls a neighbourhood/area name out of Places' addressComponents —
@@ -1571,6 +1621,79 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
     # former.
     database.save_destination_gallery_cache(destination, count, serializable, ttl_days=30 if photos else 0.25)
     return photos
+
+
+_WIKIPEDIA_REST_TIMEOUT = 4
+_WIKIPEDIA_OPENSEARCH_URL = "https://en.wikipedia.org/w/api.php"
+_WIKIPEDIA_SUMMARY_URL_TMPL = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
+
+
+def wikipedia_photo_for_place(name: str, city: str = "") -> tuple[str, str]:
+    """
+    Free, no-key photo fallback for one named Build Your Own Trip
+    candidate (a specific attraction/restaurant, e.g. "Forbidden City") —
+    NOT the same use case as the Wikipedia/Wikivoyage attempt abandoned
+    above in _get_destination_gallery_unsplash: that one was for a whole
+    COUNTRY/CITY destination photo and failed because Wikipedia's own
+    article for a broad place name is often a flag or a district map, not
+    a photo. A specific named landmark/restaurant is a meaningfully
+    different, much narrower lookup and should hit its own dedicated
+    article far more often — but this hasn't been live-verified (this
+    function's network calls couldn't be tested from the sandbox this was
+    written in), so watch the hit rate after this ships and roll back to
+    icon-only if it disappoints.
+
+    Two-step lookup: (1) MediaWiki's opensearch API resolves `name` (plus
+    `city` for disambiguation, e.g. so a generic name like "Central Park"
+    doesn't need to mean New York) to the single best-matching article
+    title — far more forgiving of an imperfect Google Places display name
+    than calling the summary endpoint on that name directly; (2) the REST
+    summary API for that resolved title gives a thumbnail + the page's
+    own URL (for the required Wikimedia photo credit).
+
+    Returns (photo_url, wikipedia_page_url), both "" on ANY failure,
+    disambiguation page, or missing thumbnail — same never-raises
+    contract as every other photo helper in this file. Called once per
+    candidate at curation time (not per page view) and cached alongside
+    everything else in trip_candidates_cache, so a miss or a slow response
+    here costs nothing more than this one search.
+    """
+    if not name:
+        return "", ""
+    try:
+        query = f"{name} {city}".strip() if city else name
+        resp = requests.get(
+            _WIKIPEDIA_OPENSEARCH_URL,
+            params={"action": "opensearch", "search": query, "limit": 1, "namespace": 0, "format": "json"},
+            timeout=_WIKIPEDIA_REST_TIMEOUT,
+            headers={"User-Agent": "GetWay/1.0 (gogetway.com)"},
+        )
+        if resp.status_code != 200:
+            return "", ""
+        result = resp.json()
+        titles = result[1] if len(result) > 1 else []
+        if not titles:
+            return "", ""
+        title = titles[0]
+
+        resp = requests.get(
+            _WIKIPEDIA_SUMMARY_URL_TMPL.format(title=urllib.parse.quote(title.replace(" ", "_"))),
+            timeout=_WIKIPEDIA_REST_TIMEOUT,
+            headers={"User-Agent": "GetWay/1.0 (gogetway.com)"},
+        )
+        if resp.status_code != 200:
+            return "", ""
+        data = resp.json()
+        if data.get("type") == "disambiguation":
+            return "", ""
+        thumbnail_url = (data.get("thumbnail") or {}).get("source", "")
+        page_url = (data.get("content_urls") or {}).get("desktop", {}).get("page", "")
+        if not thumbnail_url or not page_url:
+            return "", ""
+        return thumbnail_url, page_url
+    except Exception as e:
+        print(f"[Wikipedia] Photo lookup failed for '{name}' (non-fatal, falls back to icon): {type(e).__name__}: {e}")
+        return "", ""
 
 
 def get_car_rental_photo_unsplash(destination: str) -> tuple[str, UnsplashAttribution | None]:

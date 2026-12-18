@@ -222,6 +222,27 @@ def init_db() -> None:
                 PRIMARY KEY (visit_date, utm_source, utm_content, route)
             );
 
+            -- Dec 2026 (Gerry, after the key-leak cleanup + her own 30/day
+            -- Cloud Console cap on GetPhotoMedia): a plain daily counter
+            -- for the two real Google Places calls this backend makes
+            -- (GetPhotoMedia, SearchText — confirmed the only two; see
+            -- places._record_api_usage, called at each of the 4 actual
+            -- requests.get/requests.post call sites in places.py). Lets
+            -- the admin panel show "Google snimki dnes: X / 30" etc.
+            -- without ever touching Google's own Billing API — this is
+            -- GetWay's own, self-reported count of requests it sent, not
+            -- a fetched bill (see admin_api_usage in main.py: it returns
+            -- "approximate", not exact — the exact total stays on the
+            -- Billing console link she's already added to the page).
+            -- usage_date is UTC ('YYYY-MM-DD') to match every other date
+            -- column in this file (e.g. homepage_visits.visit_date).
+            CREATE TABLE IF NOT EXISTS api_usage_daily (
+                usage_date  TEXT NOT NULL,
+                metric      TEXT NOT NULL,  -- 'photo' (GetPhotoMedia) | 'search' (SearchText)
+                count       INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (usage_date, metric)
+            );
+
             -- Tracks one-time DATA migrations (e.g. "clear this cache table
             -- once") that need a run-exactly-once guard — schema changes
             -- (new columns) instead use the PRAGMA table_info pattern below,
@@ -1969,6 +1990,84 @@ def increment_homepage_visit_count(utm_source: str, utm_content: str, route: str
                ON CONFLICT(visit_date, utm_source, utm_content, route) DO UPDATE SET visit_count = visit_count + 1""",
             (visit_date, utm_source, utm_content, route),
         )
+
+
+def increment_api_usage(metric: str) -> None:
+    """
+    Dec 2026 (Gerry's Google-usage dashboard) — bumps today's UTC counter
+    for one Google Places metric by 1. metric is always literally "photo"
+    (GetPhotoMedia) or "search" (SearchText) — see places._record_api_usage,
+    the single call site every actual requests.get/requests.post to Google
+    goes through, called right before each request is sent (so a retried
+    attempt that reaches Google counts again too, same as it would against
+    Google's own quota — only a connection error that never reaches Google
+    at all isn't counted). Same upsert shape as
+    increment_homepage_visit_count above. Never raises on its own — a
+    caller wrapping it defensively is this function's business, not
+    this one's.
+    """
+    usage_date = datetime.utcnow().strftime("%Y-%m-%d")
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO api_usage_daily (usage_date, metric, count) VALUES (?, ?, 1)
+               ON CONFLICT(usage_date, metric) DO UPDATE SET count = count + 1""",
+            (usage_date, metric),
+        )
+
+
+def get_api_usage_summary(
+    photo_daily_cap: int,
+    photo_free_cap_per_month: int,
+    search_free_cap_per_month: int,
+    photo_overage_cost_per_call_usd: float,
+    search_overage_cost_per_call_usd: float,
+) -> dict:
+    """
+    Dec 2026 (Gerry's Google-usage dashboard) — reads GetWay's own
+    api_usage_daily counters (see increment_api_usage above), zero Google
+    calls. All the cap/pricing numbers are passed in from main.py rather
+    than hardcoded here, so this stays pure data-reading and the actual
+    $ figures (which can change if Google's pricing or Gerry's Cloud
+    Console cap changes) live in exactly one place — see main.py's
+    admin_api_usage for the current values and their sourcing.
+    """
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    month_prefix = datetime.utcnow().strftime("%Y-%m")
+    with _conn() as conn:
+        photos_today = conn.execute(
+            "SELECT count FROM api_usage_daily WHERE usage_date = ? AND metric = 'photo'",
+            (today,),
+        ).fetchone()
+        photos_today = photos_today["count"] if photos_today else 0
+
+        photos_this_month = conn.execute(
+            "SELECT COALESCE(SUM(count), 0) FROM api_usage_daily WHERE usage_date LIKE ? AND metric = 'photo'",
+            (f"{month_prefix}%",),
+        ).fetchone()[0]
+
+        searches_this_month = conn.execute(
+            "SELECT COALESCE(SUM(count), 0) FROM api_usage_daily WHERE usage_date LIKE ? AND metric = 'search'",
+            (f"{month_prefix}%",),
+        ).fetchone()[0]
+
+    photo_overage = max(0, photos_this_month - photo_free_cap_per_month)
+    search_overage = max(0, searches_this_month - search_free_cap_per_month)
+    approx_overage_cost_usd = round(
+        photo_overage * photo_overage_cost_per_call_usd
+        + search_overage * search_overage_cost_per_call_usd,
+        2,
+    )
+    return {
+        "date": today,
+        "month": month_prefix,
+        "photos_today": photos_today,
+        "photos_today_cap": photo_daily_cap,
+        "photos_this_month": photos_this_month,
+        "photos_month_free_cap": photo_free_cap_per_month,
+        "searches_this_month": searches_this_month,
+        "searches_month_free_cap": search_free_cap_per_month,
+        "approx_overage_cost_usd": approx_overage_cost_usd,
+    }
 
 
 def get_site_settings() -> dict:

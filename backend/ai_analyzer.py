@@ -403,6 +403,8 @@ Before giving up on a hotel/restaurant name, check every available clue:
   - Location tags or captions burned into the video itself
   - On-screen text overlays the creator added (hotel/restaurant names are
     often typed as captions even when not visible in the shot)
+  - The video's own spoken-narration transcript, if provided below — a
+    name said aloud is just as real as one read off a sign
 Only fall back to a generic description ("is_specific_name": false) after
 genuinely checking for these — don't default to giving up early.
 
@@ -461,7 +463,16 @@ Rules:
 - If a hotel/accommodation is identified, put it in Day 1 (it's the base
   the traveler returns to) even if the video mentions it later
 - If you see fewer than 3 identifiable locations, mention it in Day 1 label
-- NEVER invent places you cannot see or read in the frames
+- NEVER invent a place with no real evidence at all. "Evidence" means: it's
+  visible/legible in a frame, OR confirmed in the top comments, OR clearly
+  and specifically named in the video's own spoken-narration transcript
+  (when one is provided below) — a creator can recommend or list a place
+  by name without it ever appearing on screen (e.g. a "places I want to
+  visit" or "hidden gems in X" video narrated over generic B-roll), and
+  that's still a real place worth including, not an invention. What stays
+  forbidden is adding a place that ISN'T actually shown, confirmed, or
+  named anywhere you were given — never pad the list with a place that
+  merely fits the destination/theme.
 - Return only the JSON object"""
 
 
@@ -575,7 +586,8 @@ def drop_unresolved_generic_stops(itinerary: Itinerary) -> int:
     return dropped
 
 
-def analyse_frames(frame_paths: list[str], comments: list[dict] | None = None, caption: str = "") -> tuple[Itinerary, str, list[str], float]:
+def analyse_frames(frame_paths: list[str], comments: list[dict] | None = None, caption: str = "",
+                    transcript: str = "") -> tuple[Itinerary, str, list[str], float]:
     """
     Sends all frames to Claude Sonnet and parses the JSON itinerary response.
     Raises ValueError if the response cannot be parsed.
@@ -598,6 +610,19 @@ def analyse_frames(frame_paths: list[str], comments: list[dict] | None = None, c
     a place that's genuinely shown or implied — it's never license to
     add a stop that isn't actually in the video, and never raises
     is_specific_name on its own.
+
+    `transcript` (optional, Dec 2026 — live-test fix, @skyytje's Rome
+    "things I can't wait to do" video: 6 places named, only 2 became
+    stops): the video's spoken-narration transcript, from TikTok's own
+    auto-generated ("ASR") captions — see extractor.fetch_video_transcript.
+    UNLIKE caption/comments, this one is allowed to introduce a stop that
+    is barely or never visible in the frames at all — a recommendation/
+    wishlist video can be built almost entirely around generic B-roll
+    while the actual place names are only ever said aloud, and that
+    confirmed test video is exactly this case (the creator is injured and
+    explicitly says she hasn't been to any of these places yet — it's a
+    bucket list, not footage of visiting them). See SYSTEM_PROMPT's
+    grounding rule for the exact instruction given alongside this text.
 
     Returns (itinerary, price_category, tags, cost_usd) — price_category
     and tags aren't part of the Itinerary content model (they're
@@ -645,6 +670,48 @@ def analyse_frames(frame_paths: list[str], comments: list[dict] | None = None, c
                 "a name, treat it exactly as if there were no comments at all.\n\n"
                 f"{comment_lines}"
             )
+
+    transcript_text = (transcript or "").strip()
+    if transcript_text:
+        intro_text += (
+            "\n\nHere is the video's own spoken-narration transcript "
+            "(TikTok's automatic/ASR captions — a machine transcript of "
+            "the audio, not something the creator typed). Treat a place "
+            "CLEARLY AND SPECIFICALLY NAMED here as real evidence, on "
+            "equal footing with on-screen text — even if it's barely or "
+            "never shown in the frames at all. A recommendation/wishlist "
+            "video (e.g. 'places I want to visit', 'hidden gems in X') "
+            "can be built almost entirely around generic B-roll while the "
+            "actual place names are only ever said aloud — don't let the "
+            "absence of a matching frame stop you from including a place "
+            "this transcript clearly names. Automatic captions "
+            "mis-transcribe proper nouns often (especially foreign/local "
+            "names) — use your own knowledge of real places in this "
+            "destination to recognize the intended name through an "
+            "obvious transcription error (e.g. 'Domes Oreo' spoken near "
+            "Rome's Colosseum almost certainly means 'Domus Aurea'), but "
+            "don't force a confident match you can't actually justify — if "
+            "nothing plausible fits, keep the name close to what was "
+            "transcribed rather than guessing at random; still include it "
+            "rather than silently dropping it. Do NOT invent or add a "
+            "place that isn't actually named or clearly identified "
+            "somewhere in this transcript just because the general topic "
+            "is relevant.\n\n"
+            "IMPORTANT SCOPE LIMIT: only pull a stop from this transcript "
+            "if it is a place IN the trip's own destination (the city/"
+            "country you determine for the \"destination\" field) that the "
+            "creator actually recommends, lists, or visits there. A spoken "
+            "narration often also mentions things that are NOT a stop in "
+            "this destination — do not turn any of these into a stop: a "
+            "comparison to somewhere else (\"better than X\", \"reminds me "
+            "of Y\"), the place the creator is traveling FROM or connecting "
+            "through (a home city, an airport layover, \"on my way here "
+            "from...\"), or any place that is simply in a different city or "
+            "country from this trip's destination. When in doubt about "
+            "whether a named place is actually located in the destination, "
+            "leave it out rather than guess.\n\n"
+            f"{transcript_text[:4000]}"
+        )
 
     # Build multimodal content: intro text + all JPEG frames
     content: list[dict] = [{"type": "text", "text": intro_text}]

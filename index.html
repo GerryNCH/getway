@@ -783,12 +783,29 @@
       </button>
     </div>
     <div class="absolute left-0 right-0 bottom-0 h-[160px] hero-bottom-overlay">
-      <div class="absolute bottom-12 left-6 right-6 md:left-14 md:right-14 flex items-end gap-3 flex-wrap">
-        <div id="ai-route-destination" class="font-serif-display text-[32px] sm:text-[44px] md:text-[80px] text-white leading-[0.95] tracking-tight uppercase" style="text-shadow: 0 2px 24px rgba(0,0,0,0.45);"></div>
-        <div id="ai-route-price-pill" class="hidden mb-1.5 md:mb-5 inline-flex items-center text-xs md:text-sm font-medium text-white bg-white/15 border border-white/25 rounded-full px-3.5 py-1.5"></div>
-      </div>
-      <div id="ai-route-source-badge" class="absolute left-6 md:left-14 bottom-[22px] flex items-center gap-1.5 text-xs text-white/80">
-        <i data-lucide="music-2" class="w-3 h-3"></i><span id="ai-route-source-text">via AI Magic Box</span>
+      <!-- Dec 2026 fix (Gerry: the source badge below was wrapping onto
+           several lines on phone and overlapping the ROME title) — the
+           badge used to be positioned independently at a fixed bottom
+           offset, so a long "Built by GetWay from @handle's video ↗
+           watch clip ↗ report" line had no relationship to the title's
+           own height and could grow upward into it. Now both live in ONE
+           flex-column wrapper (title, then badge, in normal flow) so the
+           badge always sits directly under the title with a fixed gap,
+           and the badge itself is forced to one line (whitespace-nowrap
+           + overflow-hidden + text-ellipsis) so it truncates cleanly
+           instead of wrapping if it's ever still too long for the
+           viewport. See the clipLink/reportLink JS below for the
+           additional mobile-only shortening (those two parts are hidden
+           below the md breakpoint) that keeps the common case from ever
+           needing to truncate at all on phone. -->
+      <div class="absolute left-6 right-6 md:left-14 md:right-14 bottom-[14px] md:bottom-[18px] flex flex-col gap-1.5 md:gap-2">
+        <div class="flex items-end gap-3 flex-wrap">
+          <div id="ai-route-destination" class="font-serif-display text-[32px] sm:text-[44px] md:text-[80px] text-white leading-[0.95] tracking-tight uppercase" style="text-shadow: 0 2px 24px rgba(0,0,0,0.45);"></div>
+          <div id="ai-route-price-pill" class="hidden mb-1.5 md:mb-5 inline-flex items-center text-xs md:text-sm font-medium text-white bg-white/15 border border-white/25 rounded-full px-3.5 py-1.5"></div>
+        </div>
+        <div id="ai-route-source-badge" class="flex items-center gap-1.5 text-xs text-white/80 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
+          <i data-lucide="music-2" class="w-3 h-3 flex-shrink-0"></i><span id="ai-route-source-text">via AI Magic Box</span>
+        </div>
       </div>
       <div id="ai-route-hero-credit" class="absolute right-6 md:right-14 bottom-[6px] text-[9px] md:text-[10px] text-white/60"></div>
     </div>
@@ -4553,8 +4570,16 @@
     } else {
       sourceBadge.classList.remove('hidden');
       if (handle) {
-        const clipLink = sourceUrl ? ` · <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">watch clip ↗</a>` : '';
-        const reportLink = ` <a href="mailto:getway.smart@gmail.com?subject=Removal request&body=Route: ${encodeURIComponent(window.location.href)}" class="text-white/35 hover:text-white/70 text-[10px] no-underline ml-1.5">report</a>`;
+        // Dec 2026 fix (Gerry: badge wrapping onto several lines on
+        // phone, overlapping the ROME title): "watch clip" and "report"
+        // are secondary actions, not needed to read the main credit line
+        // — hidden below the md breakpoint (wrapped in their own span,
+        // not just visually hidden, so they take up no width there at
+        // all) keeps the common case comfortably on one line on phone
+        // without ever needing the container's text-ellipsis fallback.
+        // Both links are still fully present and clickable on desktop.
+        const clipLink = sourceUrl ? ` <span class="hidden md:inline">· <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">watch clip ↗</a></span>` : '';
+        const reportLink = ` <span class="hidden md:inline"><a href="mailto:getway.smart@gmail.com?subject=Removal request&body=Route: ${encodeURIComponent(window.location.href)}" class="text-white/35 hover:text-white/70 text-[10px] no-underline ml-1.5">report</a></span>`;
         const handleLink = `<a href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">${escapeHtml(handle)}</a>`;
         // Gerry, Dec 2026 follow-up (consent requirement): "Map guide by
         // @handle" reads as if the creator made this page themselves —
@@ -6167,7 +6192,12 @@
       text: destName ? `Check out this ${destName} route I made with GetWay:` : 'Check out this route I made with GetWay:',
       url: location.href,
     };
-    if (navigator.share) {
+    // Dec 2026 fix (Gerry): gate on actual device type, not just whether
+    // navigator.share exists — see isMobileDevice's own comment for why.
+    // Desktop (Mac/Windows/Linux) always copies the link + shows the
+    // toast now, even on a Chrome build that happens to expose
+    // navigator.share; phones keep the native share sheet as before.
+    if (isMobileDevice() && navigator.share) {
       navigator.share(shareData).catch(() => {
         // AbortError (user dismissed the sheet) and similar — not a real
         // failure, nothing to fall back to or warn about.
@@ -6302,6 +6332,25 @@
   }
   function isIOS() {
     return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+  }
+  // Dec 2026 fix (Gerry: Share button does nothing on Mac/Chrome) —
+  // Chrome on macOS has quietly started supporting navigator.share too
+  // (confirmed: it's real but was undocumented in MDN's own compat data
+  // for a while), so shareCurrentRoute's old "if navigator.share exists,
+  // use it" check no longer reliably means "this is a phone" — on
+  // desktop Chrome/macOS it now takes the native-share-sheet branch
+  // instead of the intended copy-link-and-toast one, and that native
+  // sheet can open somewhere easy to miss (e.g. anchored near the
+  // toolbar), which is exactly what "I click it and nothing happens"
+  // looks like. This checks the actual device type instead of feature
+  // presence: navigator.userAgentData.mobile is the modern, most
+  // reliable signal where Chromium exposes it; the UA regex is the
+  // fallback for Safari/Firefox (and old Chromium) which don't.
+  function isMobileDevice() {
+    if (navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean') {
+      return navigator.userAgentData.mobile;
+    }
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   }
   // Instagram/TikTok/Facebook/Messenger's built-in "in-app browser" isn't
   // real Safari, even though it looks like it — Add to Home Screen isn't

@@ -120,6 +120,19 @@ def fetch_metadata(url: str) -> dict:
     """
     Calls yt-dlp --dump-json to get title + description without downloading.
     Fast (1-3 seconds). yt-dlp is a pure Python pip package.
+
+    Dec 2026 fix (Gerry, live test — @skyytje's Rome "things I can't wait
+    to do" video: 6 places named, only 2 ended up as stops): also surfaces
+    `data["subtitles"]` here — yt-dlp's TikTok extractor already populates
+    this with any available caption tracks (including TikTok's own
+    auto-generated/ASR captions, confirmed live: TikTok exposes these as
+    `subtitleInfos` with `Source: "ASR"` on the video's own page, and
+    yt-dlp's tiktok.py maps that straight into its standard `subtitles`
+    dict, keyed by language code e.g. "eng-US") WITHOUT needing
+    --write-subs — dump-json alone already includes the URLs. Fetching
+    that URL's actual text is a separate, explicit step (see
+    fetch_video_transcript below) so this function's cost/behavior is
+    unchanged for the common case of a caller that doesn't need it.
     """
     result = subprocess.run(
         ["yt-dlp", "--dump-json", "--no-download",
@@ -137,7 +150,87 @@ def fetch_metadata(url: str) -> dict:
         "uploader":    data.get("uploader", ""),
         "duration":    data.get("duration", 0),
         "webpage_url": data.get("webpage_url", url),
+        "subtitles":   data.get("subtitles") or {},
     }
+
+
+# ── Spoken-narration transcript (TikTok ASR captions) ────────────────────────
+#
+# Dec 2026 fix (Gerry, live test): the AI itinerary extractor only ever saw
+# sampled VIDEO FRAMES + the post's own written caption + top comments — it
+# had NO way to catch a place the creator only ever SAYS out loud (never
+# shown on-screen, never typed in the caption). Confirmed live on
+# @skyytje's "things I can't wait to do in Rome" video: all 6 places are
+# spoken in the narration (it's a recovery/wishlist video, not footage of
+# her actually visiting each one), and only 2 happened to also be
+# identifiable from frames/caption/comments.
+#
+# TikTok's own auto-generated ("ASR") captions are the fix — they're the
+# literal speech-to-text transcript of the narration, already available on
+# the video's own page (and surfaced by yt-dlp's dump-json, see
+# fetch_metadata above) for free, no extra download/API call beyond one
+# small text fetch of the WebVTT file itself (a few KB).
+
+def fetch_video_transcript(subtitles: dict) -> str:
+    """
+    Takes the `subtitles` dict from fetch_metadata's return value, fetches
+    the best available caption track's WebVTT file, and returns it as
+    plain, readable text (no cue numbers/timestamps — just the spoken
+    words, consecutive cue fragments joined into one running transcript,
+    the same way a person would read the captions).
+
+    Never raises — returns "" on no available subtitles, any network
+    failure, or an unparseable file, exactly the same "best-effort, never
+    blocks the rest of the pipeline" contract as fetch_top_comments.
+    Prefers English ("en"/"eng-*") if more than one language is available
+    (what the rest of this pipeline — troll filter, AI prompts — already
+    assumes), otherwise just takes whatever single track exists.
+    """
+    if not subtitles:
+        return ""
+    try:
+        lang = next((l for l in subtitles if l == "en" or l.startswith("eng")), None)
+        lang = lang or next(iter(subtitles), None)
+        if not lang or not subtitles[lang]:
+            return ""
+        track_url = subtitles[lang][0].get("url", "")
+        if not track_url:
+            return ""
+        resp = requests.get(track_url, timeout=10)
+        if resp.status_code != 200:
+            return ""
+        return _parse_webvtt_to_plain_text(resp.text)
+    except Exception as e:
+        print(f"[Transcript] Fetch/parse failed (non-fatal, falls back to frames-only): {type(e).__name__}: {e}")
+        return ""
+
+
+_WEBVTT_TIMESTAMP_RE = re.compile(r"^\d{2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[.,]\d{3}")
+
+
+def _parse_webvtt_to_plain_text(vtt_text: str) -> str:
+    """
+    Strips a WebVTT file down to its spoken words only — drops the
+    "WEBVTT" header, blank lines, cue-number lines, and timestamp lines
+    ("00:00:00.100 --> 00:00:02.060"), keeping just the caption text.
+
+    TikTok's ASR captions break almost every half-sentence into its own
+    short cue (confirmed live), so consecutive text lines are joined with
+    a single space rather than kept as separate lines — the result reads
+    as ordinary running prose, suitable to hand to Claude as a transcript
+    rather than a choppy list of fragments.
+    """
+    lines = []
+    for raw_line in vtt_text.splitlines():
+        line = raw_line.strip()
+        if not line or line == "WEBVTT":
+            continue
+        if _WEBVTT_TIMESTAMP_RE.match(line):
+            continue
+        if line.isdigit():  # bare cue-number line
+            continue
+        lines.append(line)
+    return " ".join(lines).strip()
 
 
 # ── Video download ────────────────────────────────────────────────────────────

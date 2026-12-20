@@ -53,6 +53,7 @@ from extractor import (
     fetch_top_comments, is_instagram_url, fetch_instagram_post,
     download_instagram_video, download_instagram_carousel_images,
     resolve_canonical_url, is_supported_platform, is_profile_link,
+    fetch_video_transcript,
 )
 from troll_filter import check_is_travel
 from ai_analyzer import (
@@ -399,9 +400,23 @@ def _run_generation_pipeline(
         # already fetched above (Layer 3) for the troll filter; this is
         # just reusing it.
         caption_text = f"{meta.get('title', '')}\n{meta.get('description', '')}".strip()
+        # Dec 2026 fix (Gerry, live test): TikTok's own auto-generated
+        # ("ASR") captions are the actual spoken-narration transcript —
+        # catches a place the creator only ever SAYS out loud (never
+        # shown on-screen, never typed in the caption). meta["subtitles"]
+        # only exists on the regular-TikTok path (fetch_metadata) — .get()
+        # safely yields nothing for the slideshow/Instagram paths above,
+        # which don't have an equivalent caption track to offer yet.
+        try:
+            transcript_text = fetch_video_transcript(meta.get("subtitles") or {})
+            if transcript_text:
+                print(f"[Transcript] Got {len(transcript_text)} chars of narration (ASR captions)")
+        except Exception as e:
+            print(f"[Transcript] Unexpected failure (non-fatal, falls back to frames-only): {e}")
+            transcript_text = ""
         try:
             itinerary, ai_price_category, ai_tags, ai_cost_usd = analyse_frames(
-                frames, comments=raw_comments, caption=caption_text
+                frames, comments=raw_comments, caption=caption_text, transcript=transcript_text
             )
             itinerary.generation_cost_usd = troll_cost_usd + ai_cost_usd
             print(f"[Cost] ${itinerary.generation_cost_usd:.4f} "

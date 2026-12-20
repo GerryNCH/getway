@@ -798,7 +798,13 @@
            additional mobile-only shortening (those two parts are hidden
            below the md breakpoint) that keeps the common case from ever
            needing to truncate at all on phone. -->
-      <div class="absolute left-6 right-6 md:left-14 md:right-14 bottom-[14px] md:bottom-[18px] flex flex-col gap-1.5 md:gap-2">
+      <!-- Dec 20 fix (Gerry): bumped from bottom-[14px]/[18px] — the photo
+           credit line (#ai-route-hero-credit below) sits fixed at
+           bottom-[6px] in the same corner, and the old, tighter gap let the
+           badge's own text visually collide with it when the badge was
+           long enough to reach that corner. This gives a clear gap above
+           the credit line regardless of badge content length. -->
+      <div class="absolute left-6 right-6 md:left-14 md:right-14 bottom-[26px] md:bottom-[32px] flex flex-col gap-1.5 md:gap-2">
         <div class="flex items-end gap-3 flex-wrap">
           <div id="ai-route-destination" class="font-serif-display text-[32px] sm:text-[44px] md:text-[80px] text-white leading-[0.95] tracking-tight uppercase" style="text-shadow: 0 2px 24px rgba(0,0,0,0.45);"></div>
           <div id="ai-route-price-pill" class="hidden mb-1.5 md:mb-5 inline-flex items-center text-xs md:text-sm font-medium text-white bg-white/15 border border-white/25 rounded-full px-3.5 py-1.5"></div>

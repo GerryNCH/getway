@@ -1664,6 +1664,69 @@ def places_diagnostic(query: str = ""):
     return result
 
 
+@app.get("/admin/debug-transcript", dependencies=[Depends(verify_admin_secret)])
+def admin_debug_transcript(url: str):
+    """
+    Diagnostic (Dec 20 2026, Gerry: @skyytje's video still produced only 2
+    stops after the transcript fix went live) — isolates exactly the two
+    network calls the transcript fix depends on (yt-dlp's own --dump-json
+    call, which must return a "subtitles" entry, and the follow-up GET of
+    that caption track's own file) from everything else in the pipeline.
+    Makes NO Claude call, NO Google Places call, and writes nothing to the
+    database — only yt-dlp (already used for every normal extraction) and
+    one plain GET of TikTok's own CDN caption file.
+
+    Tells apart two completely different causes: TikTok/yt-dlp not
+    handing over captions to Railway's server IP at all (nothing to fix
+    in the prompt — this fetch itself needs a different approach) vs. the
+    transcript reaching extraction fine and the problem being downstream,
+    in what Claude does with it.
+    """
+    result: dict = {"url": url}
+    try:
+        meta = fetch_metadata(url)
+    except Exception as e:
+        result["metadata_error"] = f"{type(e).__name__}: {e}"
+        result["verdict"] = "yt-dlp itself failed on this URL from this server — see metadata_error above."
+        return result
+
+    subtitles = meta.get("subtitles") or {}
+    result["subtitle_languages"] = list(subtitles.keys())
+    result["has_subtitles"] = bool(subtitles)
+
+    if not subtitles:
+        result["verdict"] = (
+            "yt-dlp returned no subtitles entry at all for this video from "
+            "this server — either TikTok isn't serving ASR captions to "
+            "Railway's IP, or this particular video genuinely has none."
+        )
+        return result
+
+    try:
+        transcript = fetch_video_transcript(subtitles)
+    except Exception as e:
+        result["transcript_fetch_error"] = f"{type(e).__name__}: {e}"
+        result["verdict"] = "Subtitles were listed but fetching them raised an exception — see transcript_fetch_error above."
+        return result
+
+    result["transcript_length"] = len(transcript)
+    result["transcript_preview"] = transcript[:200]
+    if not transcript:
+        result["verdict"] = (
+            "Subtitles were listed but fetching/parsing the actual caption "
+            "file came back empty — likely the signed CDN URL had expired "
+            "or returned a non-200 by the time this server requested it."
+        )
+    else:
+        result["verdict"] = (
+            "Transcript fetched and parsed successfully from this server. "
+            "If the itinerary still shows only 2 stops, the problem is "
+            "downstream of this fetch — in the prompt or Claude's reading "
+            "of it, not in getting the transcript itself."
+        )
+    return result
+
+
 @app.get("/admin/gallery-attributions-null-check", dependencies=[Depends(verify_admin_secret)])
 def gallery_attributions_null_check():
     """

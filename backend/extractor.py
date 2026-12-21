@@ -277,6 +277,87 @@ def _parse_webvtt_to_plain_text(vtt_text: str) -> str:
     return " ".join(lines).strip()
 
 
+# ── Spoken-narration transcript, step 2: OpenAI fallback ─────────────────────
+#
+# Dec 21 2026 fix (Gerry) — step 1 (--impersonate chrome, above) did NOT fix
+# it: confirmed live via /admin/debug-transcript that TikTok still hands
+# Railway's server has_subtitles: false for a video that plainly has eng-US
+# ASR captions in a normal browser. Step 2: transcribe the video's own
+# audio ourselves, from the mp4 download_video() already fetches for frame
+# extraction — no second download. Only used as a FALLBACK, and only by
+# main.py's explicit call site (this function doesn't know or care whether
+# TikTok's own captions succeeded — see that call site for the actual
+# "only when TikTok gave nothing" gate).
+#
+# Model choice: gpt-transcribe, NOT whisper-1 or gpt-4o-mini-transcribe.
+# OpenAI announced (Aug 2026) that whisper-1, gpt-4o-transcribe,
+# gpt-4o-mini-transcribe, and gpt-4o-transcribe-diarize are all being
+# removed from the API on Feb 26, 2027, with gpt-transcribe as the direct
+# replacement for recorded-audio transcription — no reason to build this
+# brand-new fallback on a model already scheduled for shutdown. Confirmed
+# via OpenAI's own current docs: $0.0045/minute, accepts mp4 directly (no
+# separate audio-extraction/ffmpeg step needed), 25 MB file size limit.
+
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
+OPENAI_TRANSCRIBE_MODEL = "gpt-transcribe"
+OPENAI_TRANSCRIBE_COST_PER_MINUTE_USD = 0.0045
+OPENAI_TRANSCRIBE_MAX_DURATION_SEC = 300  # Gerry's condition: under 5 minutes only
+OPENAI_TRANSCRIBE_MAX_FILE_BYTES = 25 * 1024 * 1024  # OpenAI's own hard limit
+
+
+def transcribe_audio_openai(video_path: str, duration_sec: float) -> tuple[str, float]:
+    """
+    Sends the already-downloaded video file straight to OpenAI's
+    gpt-transcribe model (mp4 is a supported input format) and returns its
+    speech-to-text transcript as a plain string, same shape as
+    fetch_video_transcript's return value so main.py can treat either
+    source identically.
+
+    Returns ("", 0.0) — never raises — on ANY reason this can't produce a
+    transcript: no OPENAI_API_KEY configured yet, the video is over 5
+    minutes (Gerry's explicit condition), the downloaded file is over
+    OpenAI's 25 MB cap, or the API call itself fails for any reason
+    (network error, non-200 response, timeout). This fallback must never
+    be able to break route generation that would otherwise have worked —
+    the caller always has the frames-only path as what happens today.
+
+    Returns (transcript_text, cost_usd) on success — cost_usd is this one
+    call's real cost (duration_sec/60 * $0.0045), for the caller to record
+    via database.increment_openai_transcription_usage and add to the
+    route's own generation_cost_usd. Nothing is recorded in here — this
+    function only talks to OpenAI, it doesn't touch the database, so a
+    caller (e.g. a test) can use it without side effects.
+    """
+    if not OPENAI_API_KEY:
+        return "", 0.0
+    if duration_sec <= 0 or duration_sec > OPENAI_TRANSCRIBE_MAX_DURATION_SEC:
+        return "", 0.0
+    try:
+        file_size = os.path.getsize(video_path)
+        if file_size > OPENAI_TRANSCRIBE_MAX_FILE_BYTES:
+            print(f"[OpenAI Transcribe] Skipped — file is {file_size / 1_000_000:.1f} MB, over the 25 MB limit")
+            return "", 0.0
+        with open(video_path, "rb") as f:
+            resp = requests.post(
+                "https://api.openai.com/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                files={"file": (os.path.basename(video_path), f, "video/mp4")},
+                data={"model": OPENAI_TRANSCRIBE_MODEL},
+                timeout=60,
+            )
+        if resp.status_code != 200:
+            print(f"[OpenAI Transcribe] API error {resp.status_code}: {resp.text[:300]}")
+            return "", 0.0
+        text = (resp.json().get("text") or "").strip()
+        if not text:
+            return "", 0.0
+        cost_usd = round((duration_sec / 60) * OPENAI_TRANSCRIBE_COST_PER_MINUTE_USD, 6)
+        return text, cost_usd
+    except Exception as e:
+        print(f"[OpenAI Transcribe] Failed (non-fatal, falls back to frames-only): {type(e).__name__}: {e}")
+        return "", 0.0
+
+
 # ── Video download ────────────────────────────────────────────────────────────
 
 def download_video(url: str, output_dir: str) -> str:

@@ -260,6 +260,22 @@ def init_db() -> None:
                 PRIMARY KEY (usage_date, metric)
             );
 
+            -- Dec 21 2026 (Gerry's condition on the OpenAI transcript
+            -- fallback: "брой разхода в admin таблото" — count the cost in
+            -- the admin dashboard): a plain daily counter for every real
+            -- gpt-transcribe call this backend makes (see
+            -- extractor.transcribe_audio_openai, called only when TikTok's
+            -- own ASR captions came back empty). Unlike api_usage_daily
+            -- above (Google, pure call counts — cost is calculated from a
+            -- free-tier cap), OpenAI has no free tier here, so the real $
+            -- cost of each call is stored directly rather than derived.
+            CREATE TABLE IF NOT EXISTS openai_transcription_usage_daily (
+                usage_date       TEXT NOT NULL PRIMARY KEY,
+                call_count       INTEGER NOT NULL DEFAULT 0,
+                total_seconds    REAL NOT NULL DEFAULT 0.0,
+                total_cost_usd   REAL NOT NULL DEFAULT 0.0
+            );
+
             -- Tracks one-time DATA migrations (e.g. "clear this cache table
             -- once") that need a run-exactly-once guard — schema changes
             -- (new columns) instead use the PRAGMA table_info pattern below,
@@ -2115,6 +2131,60 @@ def get_api_usage_summary(
         "searches_this_month": searches_this_month,
         "searches_month_free_cap": search_free_cap_per_month,
         "approx_overage_cost_usd": approx_overage_cost_usd,
+    }
+
+
+def increment_openai_transcription_usage(duration_sec: float, cost_usd: float) -> None:
+    """
+    Dec 21 2026 (Gerry's condition on the OpenAI transcript fallback) —
+    bumps today's UTC row in openai_transcription_usage_daily by one real
+    gpt-transcribe call. Called only from main.py's call site, right after
+    extractor.transcribe_audio_openai returns a non-empty transcript (a
+    skipped/failed attempt costs nothing and isn't counted here — same
+    "only count what actually happened" rule as increment_api_usage
+    above). Never raises on its own, same as increment_api_usage.
+    """
+    usage_date = datetime.utcnow().strftime("%Y-%m-%d")
+    with _conn() as conn:
+        conn.execute(
+            """INSERT INTO openai_transcription_usage_daily
+                   (usage_date, call_count, total_seconds, total_cost_usd)
+               VALUES (?, 1, ?, ?)
+               ON CONFLICT(usage_date) DO UPDATE SET
+                   call_count = call_count + 1,
+                   total_seconds = total_seconds + excluded.total_seconds,
+                   total_cost_usd = total_cost_usd + excluded.total_cost_usd""",
+            (usage_date, duration_sec, cost_usd),
+        )
+
+
+def get_openai_transcription_usage_summary() -> dict:
+    """
+    Reads openai_transcription_usage_daily for the admin dashboard —
+    today's and this month's call count, total minutes transcribed, and
+    total real $ cost. Zero OpenAI calls of its own.
+    """
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    month_prefix = datetime.utcnow().strftime("%Y-%m")
+    with _conn() as conn:
+        today_row = conn.execute(
+            "SELECT call_count, total_seconds, total_cost_usd FROM openai_transcription_usage_daily WHERE usage_date = ?",
+            (today,),
+        ).fetchone()
+        month_row = conn.execute(
+            """SELECT COALESCE(SUM(call_count), 0), COALESCE(SUM(total_seconds), 0),
+                      COALESCE(SUM(total_cost_usd), 0)
+               FROM openai_transcription_usage_daily WHERE usage_date LIKE ?""",
+            (f"{month_prefix}%",),
+        ).fetchone()
+    return {
+        "date": today,
+        "month": month_prefix,
+        "calls_today": today_row["call_count"] if today_row else 0,
+        "cost_today_usd": round(today_row["total_cost_usd"], 4) if today_row else 0.0,
+        "calls_this_month": month_row[0],
+        "minutes_this_month": round(month_row[1] / 60, 1),
+        "cost_this_month_usd": round(month_row[2], 4),
     }
 
 

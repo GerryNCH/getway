@@ -53,7 +53,8 @@ from extractor import (
     fetch_top_comments, is_instagram_url, fetch_instagram_post,
     download_instagram_video, download_instagram_carousel_images,
     resolve_canonical_url, is_supported_platform, is_profile_link,
-    fetch_video_transcript,
+    fetch_video_transcript, transcribe_audio_openai,
+    OPENAI_API_KEY, OPENAI_TRANSCRIBE_MAX_DURATION_SEC,
 )
 from troll_filter import check_is_travel
 from ai_analyzer import (
@@ -414,13 +415,38 @@ def _run_generation_pipeline(
         except Exception as e:
             print(f"[Transcript] Unexpected failure (non-fatal, falls back to frames-only): {e}")
             transcript_text = ""
+
+        # Dec 21 2026 fix (Gerry): step 1 above (--impersonate chrome in
+        # fetch_metadata) did NOT fix it — confirmed live via
+        # /admin/debug-transcript that TikTok still withholds its own ASR
+        # captions for some videos even with that fix. Step 2: transcribe
+        # the video's own audio ourselves with OpenAI, but ONLY when
+        # TikTok's own captions came back empty (this is a fallback, not a
+        # second opinion — never run both). "subtitles" in meta is only
+        # true on the regular-TikTok path (where video_path, from
+        # download_video above, also always exists) — slideshow/Instagram
+        # posts never reach this. transcribe_audio_openai itself enforces
+        # Gerry's other conditions (under 5 minutes, never breaks
+        # generation if OPENAI_API_KEY is missing or the call errors); the
+        # cost of a call that actually produced a transcript is recorded
+        # here, once, for the admin dashboard.
+        openai_transcribe_cost_usd = 0.0
+        if not transcript_text and "subtitles" in meta:
+            transcript_text, openai_transcribe_cost_usd = transcribe_audio_openai(
+                video_path, meta.get("duration", 0)
+            )
+            if transcript_text:
+                print(f"[Transcript] Got {len(transcript_text)} chars via OpenAI gpt-transcribe (${openai_transcribe_cost_usd:.4f})")
+                database.increment_openai_transcription_usage(meta.get("duration", 0), openai_transcribe_cost_usd)
+
         try:
             itinerary, ai_price_category, ai_tags, ai_cost_usd = analyse_frames(
                 frames, comments=raw_comments, caption=caption_text, transcript=transcript_text
             )
-            itinerary.generation_cost_usd = troll_cost_usd + ai_cost_usd
+            itinerary.generation_cost_usd = troll_cost_usd + ai_cost_usd + openai_transcribe_cost_usd
             print(f"[Cost] ${itinerary.generation_cost_usd:.4f} "
-                  f"(troll ${troll_cost_usd:.4f} + analysis ${ai_cost_usd:.4f})")
+                  f"(troll ${troll_cost_usd:.4f} + analysis ${ai_cost_usd:.4f}"
+                  f"{f' + transcribe ${openai_transcribe_cost_usd:.4f}' if openai_transcribe_cost_usd else ''})")
             print(f"[AI] Destination: {itinerary.destination} — "
                   f"{sum(len(d.stops) for d in itinerary.days)} stops across "
                   f"{len(itinerary.days)} days")
@@ -1667,20 +1693,26 @@ def places_diagnostic(query: str = ""):
 @app.get("/admin/debug-transcript", dependencies=[Depends(verify_admin_secret)])
 def admin_debug_transcript(url: str):
     """
-    Diagnostic (Dec 20 2026, Gerry: @skyytje's video still produced only 2
-    stops after the transcript fix went live) — isolates exactly the two
-    network calls the transcript fix depends on (yt-dlp's own --dump-json
-    call, which must return a "subtitles" entry, and the follow-up GET of
-    that caption track's own file) from everything else in the pipeline.
-    Makes NO Claude call, NO Google Places call, and writes nothing to the
-    database — only yt-dlp (already used for every normal extraction) and
-    one plain GET of TikTok's own CDN caption file.
+    Diagnostic (Dec 20-21 2026, Gerry: @skyytje's video still produced
+    only 2 stops after the transcript fix went live) — isolates every
+    step a transcript can come from, from everything else in the
+    pipeline: no Claude call, no Google Places call, nothing written to
+    the database EXCEPT the same admin-dashboard usage counter a real
+    route generation would write (see below) — so a real result here
+    costs and counts exactly what the real pipeline would.
 
-    Tells apart two completely different causes: TikTok/yt-dlp not
-    handing over captions to Railway's server IP at all (nothing to fix
-    in the prompt — this fetch itself needs a different approach) vs. the
-    transcript reaching extraction fine and the problem being downstream,
-    in what Claude does with it.
+    Step 1 (free): yt-dlp's own --dump-json call (now with --impersonate
+    chrome) must return a "subtitles" entry, then one plain GET of that
+    caption track's own file.
+
+    Step 2 (real cost, OpenAI — only reached if step 1 found nothing,
+    same "fallback, not a second opinion" rule as the real pipeline):
+    downloads the video (same download_video() the real pipeline uses)
+    and sends it to transcribe_audio_openai. This step costs real money
+    (~$0.0045/minute of video) whenever it actually runs and produces a
+    transcript — it is NOT free like step 1, unlike this endpoint's
+    original Dec 20 version. Skipped entirely (no download, no OpenAI
+    call) if step 1 already found a transcript.
     """
     result: dict = {"url": url}
     try:
@@ -1693,36 +1725,77 @@ def admin_debug_transcript(url: str):
     subtitles = meta.get("subtitles") or {}
     result["subtitle_languages"] = list(subtitles.keys())
     result["has_subtitles"] = bool(subtitles)
+    result["duration_sec"] = meta.get("duration", 0)
 
-    if not subtitles:
+    transcript = ""
+    if subtitles:
+        try:
+            transcript = fetch_video_transcript(subtitles)
+        except Exception as e:
+            result["transcript_fetch_error"] = f"{type(e).__name__}: {e}"
+            result["verdict"] = "Subtitles were listed but fetching them raised an exception — see transcript_fetch_error above."
+            return result
+        result["transcript_length"] = len(transcript)
+        result["transcript_preview"] = transcript[:200]
+        result["transcript_source"] = "tiktok_asr" if transcript else None
+
+    if transcript:
         result["verdict"] = (
-            "yt-dlp returned no subtitles entry at all for this video from "
-            "this server — either TikTok isn't serving ASR captions to "
-            "Railway's IP, or this particular video genuinely has none."
+            "Transcript fetched and parsed successfully from TikTok's own "
+            "ASR captions. If the itinerary still shows too few stops, the "
+            "problem is downstream of this fetch — in the prompt or "
+            "Claude's reading of it, not in getting the transcript itself."
         )
         return result
 
-    try:
-        transcript = fetch_video_transcript(subtitles)
-    except Exception as e:
-        result["transcript_fetch_error"] = f"{type(e).__name__}: {e}"
-        result["verdict"] = "Subtitles were listed but fetching them raised an exception — see transcript_fetch_error above."
+    # Step 2: OpenAI fallback. Real cost from here on if it succeeds.
+    if not OPENAI_API_KEY:
+        result["openai_configured"] = False
+        result["verdict"] = (
+            "No TikTok subtitles, and OPENAI_API_KEY isn't set yet in "
+            "Railway — the fallback can't be tested until it is."
+        )
+        return result
+    result["openai_configured"] = True
+
+    if meta.get("duration", 0) > OPENAI_TRANSCRIBE_MAX_DURATION_SEC:
+        result["verdict"] = (
+            f"No TikTok subtitles, and this video is over "
+            f"{OPENAI_TRANSCRIBE_MAX_DURATION_SEC // 60} minutes — Gerry's "
+            "condition skips the OpenAI fallback for longer videos, same "
+            "as the real pipeline would."
+        )
         return result
 
-    result["transcript_length"] = len(transcript)
-    result["transcript_preview"] = transcript[:200]
-    if not transcript:
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            video_path = download_video(url, tmp)
+        except Exception as e:
+            result["video_download_error"] = f"{type(e).__name__}: {e}"
+            result["verdict"] = "No TikTok subtitles, and the video download itself failed — see video_download_error above."
+            return result
+
+        openai_text, openai_cost_usd = transcribe_audio_openai(video_path, meta.get("duration", 0))
+
+    result["openai_transcript_length"] = len(openai_text)
+    result["openai_transcript_preview"] = openai_text[:200]
+    result["openai_cost_usd"] = openai_cost_usd
+
+    if openai_text:
+        database.increment_openai_transcription_usage(meta.get("duration", 0), openai_cost_usd)
         result["verdict"] = (
-            "Subtitles were listed but fetching/parsing the actual caption "
-            "file came back empty — likely the signed CDN URL had expired "
-            "or returned a non-200 by the time this server requested it."
+            f"No TikTok subtitles, but OpenAI's gpt-transcribe produced a "
+            f"transcript (${openai_cost_usd:.4f}, now recorded in "
+            "/admin/openai-transcription-usage). If the itinerary still "
+            "shows too few stops, the problem is downstream, in the "
+            "prompt or Claude's reading of it."
         )
     else:
         result["verdict"] = (
-            "Transcript fetched and parsed successfully from this server. "
-            "If the itinerary still shows only 2 stops, the problem is "
-            "downstream of this fetch — in the prompt or Claude's reading "
-            "of it, not in getting the transcript itself."
+            "No TikTok subtitles, and the OpenAI call also produced "
+            "nothing — check openai_transcript_length above; a 0 with no "
+            "error logged usually means OpenAI returned an empty "
+            "transcript (e.g. a silent/music-only video)."
         )
     return result
 
@@ -2921,6 +2994,19 @@ def admin_api_usage():
         photo_overage_cost_per_call_usd=_GOOGLE_PHOTO_OVERAGE_COST_PER_CALL_USD,
         search_overage_cost_per_call_usd=_GOOGLE_SEARCH_OVERAGE_COST_PER_CALL_USD,
     )
+
+
+@app.get("/admin/openai-transcription-usage", dependencies=[Depends(verify_admin_secret)])
+def admin_openai_transcription_usage():
+    """
+    Dec 21 2026 (Gerry's condition on the OpenAI transcript fallback) —
+    read-only usage dashboard: today's/this month's real gpt-transcribe
+    call count, total minutes transcribed, and total real $ cost (see
+    database.increment_openai_transcription_usage, called only from the
+    main extraction endpoint right after a transcribe_audio_openai call
+    that actually produced a transcript). Zero OpenAI calls of its own.
+    """
+    return database.get_openai_transcription_usage_summary()
 
 
 @app.get("/admin/export", dependencies=[Depends(verify_admin_secret)])

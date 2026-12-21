@@ -285,6 +285,7 @@ Schema:
           "is_sit_down_restaurant": "\"food\" stops only — true for an actual restaurant/café/bar someone walks into, sits down, and could reserve a table at. false for a market, food hall, food stand/stall, or anywhere else there's no table to book (irrelevant for every other category — always put true there).",
           "property_type": "Hotel stops only — e.g. Boutique Hotel, Beach Resort, Guesthouse, Design Hotel (empty string for non-hotel stops)",
           "area_label": "Hotel stops only — the neighbourhood/area, e.g. Old Town, Beachfront (empty string if not identifiable or not a hotel)",
+          "neighborhood_hint": "The specific neighbourhood/district the video's narration, transcript, or on-screen text actually NAMES for this stop — e.g. 'Monti', 'Testaccio', 'Trastevere'. Fill this in ONLY when the source material names one explicitly for THIS stop — empty string otherwise. Never guess one from the stop's category or the general destination, and never reuse one stop's neighbourhood for another just because they're in the same city — this is checked against the real place Google Places resolves to, and a wrong guess here causes a correct match to be wrongly rejected.",
           "transfer_note": "How to get here relative to the hotel or previous stop, in general terms — e.g. 'Short walk from Old Town', 'Boat transfer needed', 'Car recommended'. Empty string if you can't confidently judge this."
         }
       ]

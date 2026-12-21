@@ -2051,9 +2051,53 @@ def enrich_itinerary_with_photos(itinerary) -> None:
             print(f"[Places] Day {day.day}: using this day's own anchor {day_anchor} instead of the whole-trip anchor")
 
         # Pass 2 — final pick against TODAY's own anchor, committed to each stop.
+        stops_to_drop: set[int] = set()
         for stop, candidates, query_core, name_query, is_specific in day_entries:
             if candidates:
                 stop.photo_url, location, facts = _resolve_candidates(candidates, query_core, day_anchor)  # Places photo — no Unsplash attribution needed
+
+                # Dec 21 2026 fix (Gerry: "Mary Micro Bar, Monti" resolved
+                # 156km away in Umbertide; a creator-named "bar in
+                # Testaccio" resolved to Trastevere instead) — day_anchor
+                # above only PICKS among several candidates, it never
+                # REJECTS the one answer Places gave back when there's
+                # only one (or when every candidate happens to be far).
+                # Checked against destination_anchor specifically, NOT
+                # day_anchor: day_anchor is itself built (pass 1, above)
+                # from a provisional pick that can be this exact same
+                # wrong-city/wrong-area match — e.g. a day with only one
+                # stop, which resolves far away, makes day_anchor THE far
+                # location, silently defeating any check against it. The
+                # whole-trip anchor is Gerry's own "градa на маршрута"
+                # (the route's city) and doesn't share that failure mode.
+                # Too far from it, or the matched place's own
+                # Places-reported neighbourhood plainly conflicts with
+                # what the creator actually named (stop.neighborhood_hint)
+                # — retry once with the neighbourhood folded explicitly
+                # into the query, then drop the stop rather than keep a
+                # confidently wrong match. Never triggered with no
+                # location, or no destination anchor, at all.
+                if location and destination_anchor and not _stop_location_is_plausible(
+                    location, destination_anchor, getattr(stop, "neighborhood_hint", ""), facts.get("area_label", "")
+                ):
+                    retried_ok = False
+                    hint = getattr(stop, "neighborhood_hint", "")
+                    if hint:
+                        retry_query = f"{query_core}, {hint}, {city}"
+                        retry_candidates, retry_core = _search_candidates_for_query(retry_query)
+                        if retry_candidates:
+                            retry_photo, retry_location, retry_facts = _resolve_candidates(retry_candidates, retry_core, destination_anchor)
+                            if retry_location and _stop_location_is_plausible(retry_location, destination_anchor, hint, retry_facts.get("area_label", "")):
+                                stop.photo_url, location, facts = retry_photo, retry_location, retry_facts
+                                retried_ok = True
+                                print(f"[Places] '{name_query}' retried with neighbourhood '{hint}' → now within range")
+                    if not retried_ok:
+                        print(f"[Places] Dropping stop '{stop.name}' — resolved match failed the destination/neighbourhood check (no confident closer candidate)")
+                        stops_to_drop.add(id(stop))
+                        stop.photo_url = ""
+                        location = None
+                        facts = _empty_facts()
+
                 if location is None and not any(facts.values()):
                     print(f"[Places] No confident name match for '{name_query}' — skipping photo rather than risk a wrong one")
                 if location:
@@ -2105,6 +2149,85 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                 term = _CATEGORY_PHOTO_TERMS.get(stop.category, "travel")
                 stop.photo_url, stop.photo_attribution = _best_fresh_unsplash(f"{city} {term}".strip())
             print(f"[Photos] Fallback for '{stop.name}' → {bool(stop.photo_url)}")
+
+        # Dec 21 2026 fix (Gerry): drop any stop flagged above as resolving
+        # to the wrong place (too far from today's anchor, or the wrong
+        # neighbourhood, with no better candidate found even after the
+        # neighbourhood-scoped retry) — "по-добре без спирката, отколкото
+        # с грешна" (better no stop than a wrong one). Filtered by
+        # identity, not equality, since Stop has no natural unique key.
+        if stops_to_drop:
+            day.stops = [s for s in day.stops if id(s) not in stops_to_drop]
+
+
+_MAX_STOP_DISTANCE_STRICT_KM = 30.0  # Gerry's Dec 21 2026 tightened threshold
+                                       # for THIS geo-sanity check specifically
+                                       # — deliberately separate from
+                                       # _MAX_STOP_DISTANCE_FROM_ANCHOR_KM
+                                       # above (60km, used only to RANK
+                                       # candidates, never to reject one),
+                                       # so this stricter reject-and-retry
+                                       # behavior stays scoped to fresh
+                                       # video-route generation
+                                       # (enrich_itinerary_with_photos) and
+                                       # doesn't change BYOT/hotel-search/
+                                       # backfill behavior elsewhere.
+
+
+def _normalize_area_text(text: str) -> str:
+    """
+    Lowercase + accent-stripped form for comparing a creator-named
+    neighbourhood against Google's own label — Dec 21 2026 fix (Gerry:
+    the comparison must be case/accent-insensitive, e.g. matching
+    "Rione Monti" to "Monti" regardless of capitalization or diacritics).
+    Punctuation/whitespace are left alone (unlike _gyg_normalize
+    elsewhere in this file, which also collapses those to hyphens for
+    slug matching) — a plain substring check below is enough once case
+    and accents are out of the way.
+    """
+    import unicodedata
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return text.strip().lower()
+
+
+def _area_label_plausibly_matches(hint: str, area_label: str) -> bool:
+    """
+    Loose match between a creator-named neighbourhood (Stop.neighborhood_hint)
+    and the neighbourhood Google's own addressComponents reports for the
+    resolved place (Stop.area_label). Case/accent-insensitive substring
+    check either direction — handles e.g. "Trastevere" vs "Rione
+    Trastevere", or an accented variant of either, without needing an
+    exact string match. Returns True (no conflict) whenever either side
+    is empty: an empty value means "nothing to check against" (in
+    particular, Google returning no neighbourhood for a place is never
+    by itself a reason to drop that stop) — this function only ever
+    REJECTS a match when both a hint and a resolved label exist and
+    plainly disagree.
+    """
+    if not hint or not area_label:
+        return True
+    h, a = _normalize_area_text(hint), _normalize_area_text(area_label)
+    return h in a or a in h
+
+
+def _stop_location_is_plausible(
+    location: tuple[float, float], anchor: tuple[float, float],
+    neighborhood_hint: str, resolved_area_label: str,
+) -> bool:
+    """
+    Dec 21 2026 fix (Gerry) — the actual geo-sanity check applied to a
+    stop's resolved Places match, on top of (not instead of)
+    _pick_closest_match's existing "prefer the closest candidate" logic:
+    rejects a match that's either too far from today's own anchor
+    (_MAX_STOP_DISTANCE_STRICT_KM — tighter than
+    _MAX_STOP_DISTANCE_FROM_ANCHOR_KM, which only ranks candidates and
+    never rejects one), or in a neighbourhood that plainly conflicts with
+    what the creator actually named (see _area_label_plausibly_matches).
+    """
+    if _haversine_km(anchor, location) > _MAX_STOP_DISTANCE_STRICT_KM:
+        return False
+    return _area_label_plausibly_matches(neighborhood_hint, resolved_area_label)
 
 
 def backfill_destination_country(itinerary) -> bool:

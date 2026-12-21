@@ -71,6 +71,24 @@ class Stop(BaseModel):
                             # sublocality component) for EVERY stop, not
                             # just hotels, and never AI-guessed. "" when
                             # Places has no such component.
+    neighborhood_hint: str = ""  # Dec 21 2026 fix (Gerry: "Mary Micro Bar,
+                            # Monti" resolved 156km away in Umbertide; a
+                            # creator-named "bar in Testaccio" resolved to
+                            # Trastevere) — the AI's OWN read of which
+                            # neighbourhood/district the video or
+                            # transcript named for this stop, e.g. "Monti",
+                            # "Testaccio". Filled ONLY when the source
+                            # material actually names one — never guessed
+                            # from the destination or the place's category.
+                            # Used BEFORE Places resolution, as a pre-filter
+                            # (see places.enrich_itinerary_with_photos):
+                            # unlike area_label above (Google's own answer,
+                            # read AFTER a match is already made), this is
+                            # what the match is checked AGAINST — a result
+                            # too far from the destination, or in a
+                            # different, clearly-conflicting neighbourhood,
+                            # gets retried once and then dropped rather
+                            # than kept wrong.
     place_type: str = ""  # Google's own human-readable category for this
                             # place (Places' primaryTypeDisplayName, e.g.
                             # "Art museum", "Italian restaurant") — task 8.

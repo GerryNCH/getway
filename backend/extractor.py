@@ -14,6 +14,36 @@ import cv2       # pip install opencv-python
 import requests  # pip install requests
 
 
+def _run_yt_dlp(base_args: list[str], url: str, timeout: int) -> subprocess.CompletedProcess:
+    """
+    Runs yt-dlp with --impersonate chrome first (see the Dec 20 2026 fix
+    comments on fetch_metadata/download_video for why — TikTok appears to
+    hand back a reduced response, missing things like subtitles, to a
+    request that doesn't look like a real browser). Gerry's condition on
+    that fix: this must NEVER be able to break a download/extraction that
+    would otherwise have worked the old way — so any failure of the
+    impersonated attempt (missing curl_cffi, any other yt-dlp error, or a
+    timeout) transparently falls back to the exact plain call used before
+    this fix, with nothing raised from this attempt. Only the fallback
+    call's own outcome (including raising TimeoutExpired, same as always)
+    is what callers actually see.
+    """
+    try:
+        impersonated = subprocess.run(
+            ["yt-dlp", *base_args, "--impersonate", "chrome", url],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        if impersonated.returncode == 0:
+            return impersonated
+        print(f"[yt-dlp] --impersonate chrome failed, falling back to a plain request: {impersonated.stderr.strip()[:300]}")
+    except subprocess.TimeoutExpired:
+        print("[yt-dlp] --impersonate chrome timed out, falling back to a plain request")
+    return subprocess.run(
+        ["yt-dlp", *base_args, url],
+        capture_output=True, text=True, timeout=timeout,
+    )
+
+
 # ── Video ID normalisation ────────────────────────────────────────────────────
 
 def resolve_canonical_url(url: str) -> str:
@@ -133,11 +163,25 @@ def fetch_metadata(url: str) -> dict:
     that URL's actual text is a separate, explicit step (see
     fetch_video_transcript below) so this function's cost/behavior is
     unchanged for the common case of a caller that doesn't need it.
+
+    Dec 20 2026 fix (Gerry, live /admin/debug-transcript proof: this call
+    returned "subtitles": {} on Railway for a video that plainly has
+    eng-US ASR captions in a normal browser) — added --impersonate chrome
+    (needs the curl_cffi package, see requirements.txt): without it this
+    call was hitting yt-dlp's own warning "attempting impersonation, but
+    no impersonate target is available", meaning TikTok was very likely
+    getting a plain, non-browser-like request from Railway's server and
+    quietly handing back a reduced response with no subtitleInfos at all
+    — not a code bug in how subtitles are read, but in what TikTok chose
+    to send back in the first place. If the impersonated attempt itself
+    fails for any reason (missing curl_cffi, a yt-dlp error, a timeout),
+    _run_yt_dlp transparently falls back to the exact plain call used
+    before this fix — this must never be able to break an extraction
+    that would otherwise have worked.
     """
-    result = subprocess.run(
-        ["yt-dlp", "--dump-json", "--no-download",
-         "--no-playlist", "--quiet", url],
-        capture_output=True, text=True, timeout=30,
+    result = _run_yt_dlp(
+        ["--dump-json", "--no-download", "--no-playlist", "--quiet"],
+        url, timeout=30,
     )
     if result.returncode != 0:
         raise RuntimeError(
@@ -239,11 +283,19 @@ def download_video(url: str, output_dir: str) -> str:
     """
     Downloads the video via yt-dlp at ≤720p as mp4.
     yt-dlp is a pure Python package — no system tools needed for this step.
+
+    Dec 20 2026: added --impersonate chrome here too, same reasoning as
+    fetch_metadata's own comment — keeps every yt-dlp call looking like
+    the same ordinary browser request to TikTok, rather than having the
+    metadata call impersonate a browser while this one doesn't. Same
+    safety net: _run_yt_dlp falls back to the exact plain call used
+    before this fix if the impersonated attempt fails for any reason —
+    this must never be able to break a video download that would
+    otherwise have worked.
     """
     output_template = os.path.join(output_dir, "video.%(ext)s")
-    result = subprocess.run(
+    result = _run_yt_dlp(
         [
-            "yt-dlp",
             "--format",
             # Request single-file formats only — no audio+video merging needed.
             # mp4 with video+audio in one file, no ffmpeg required.
@@ -252,9 +304,8 @@ def download_video(url: str, output_dir: str) -> str:
             "--no-playlist",
             "--no-part",
             "--quiet",
-            url,
         ],
-        capture_output=True, text=True, timeout=180,
+        url, timeout=180,
     )
     if result.returncode != 0:
         raise RuntimeError(f"yt-dlp download failed: {result.stderr.strip()}")

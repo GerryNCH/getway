@@ -1099,6 +1099,41 @@ function buildMetaRow(item) {
   return box;
 }
 
+// Dec 21 2026 (Gerry) — mirrors quality_check.py's _day_distance_findings
+// exactly (same 60km threshold, same "farthest pair" logic) so the
+// editor can show this live, for free, without the paid Claude Haiku
+// call the "AI Check" button makes — this is pure haversine math over
+// whatever's already loaded client-side, recalculated after every
+// add/remove so it never goes stale mid-edit.
+const _MAX_SAME_DAY_KM = 60;
+function _haversineKm(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const r = 6371.0;
+  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function refreshDayDistanceWarning(videoId, dayIdx, block) {
+  const warningEl = block.querySelector(".day-distance-warning");
+  if (!warningEl) return;
+  const pts = DATA[videoId].days[dayIdx].stops
+    .filter((s) => s.lat != null && s.lng != null)
+    .map((s) => [s.lat, s.lng, s.name]);
+  let maxDist = 0, pair = null;
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      const d = _haversineKm(pts[i][0], pts[i][1], pts[j][0], pts[j][1]);
+      if (d > maxDist) { maxDist = d; pair = [pts[i][2], pts[j][2]]; }
+    }
+  }
+  if (maxDist > _MAX_SAME_DAY_KM) {
+    warningEl.textContent = `⚠️ ${Math.round(maxDist)} km between farthest stops this day (${pair[0]} ↔ ${pair[1]}) — review unless this is a travel/transfer day.`;
+    warningEl.classList.remove("hidden");
+  } else {
+    warningEl.classList.add("hidden");
+  }
+}
+
 function buildDayBlock(videoId, dayIdx) {
   const day = DATA[videoId].days[dayIdx];
   const block = document.createElement("div");
@@ -1116,13 +1151,93 @@ function buildDayBlock(videoId, dayIdx) {
   day.stops.forEach((stop, stopIdx) => stopsWrap.appendChild(buildStopRow(videoId, dayIdx, stopIdx)));
   block.appendChild(stopsWrap);
 
-  const addBtn = makePillBtn("Add stop", "pill-gray", () => {
-    DATA[videoId].days[dayIdx].stops.push({ name: "", category: "sight", description: "", tip: "", photo_url: "", photo_is_fallback: false, is_specific_name: true, booking_url: "", expedia_url: "", property_type: "", area_label: "", transfer_note: "", maps_url_override: "" });
+  const warningEl = document.createElement("div");
+  warningEl.className = "day-distance-warning hidden text-xs text-amber-700 bg-amber-100 rounded-lg px-3 py-2 mt-2";
+  block.appendChild(warningEl);
+
+  // Dec 21 2026 (Gerry): typing a name here searches Google Places in
+  // this route's own city, same resolution every AI-extracted stop goes
+  // through — photo/coordinates/facts come pre-filled instead of blank.
+  // "Add blank stop" underneath is the old behavior, kept for a stop
+  // Places genuinely can't find (or an intentionally vague one).
+  const searchRow = document.createElement("div");
+  searchRow.className = "flex gap-2 items-center mt-2 hidden add-stop-search-row";
+  searchRow.innerHTML = `
+    <input class="add-stop-name-input flex-1" placeholder="Place name…">
+    <button class="pill-btn pill-purple btn-interactive add-stop-search-btn text-xs"><span>Search</span></button>
+    <button class="pill-btn pill-gray btn-interactive add-stop-cancel-btn text-xs"><span>Cancel</span></button>
+  `;
+  block.appendChild(searchRow);
+  const statusEl = document.createElement("div");
+  statusEl.className = "add-stop-status hidden text-xs text-gray-500 mt-1";
+  block.appendChild(statusEl);
+
+  const nameInput = searchRow.querySelector(".add-stop-name-input");
+  const searchBtn = searchRow.querySelector(".add-stop-search-btn");
+
+  function appendNewStop(stopData) {
+    DATA[videoId].days[dayIdx].stops.push(stopData);
     stopsWrap.appendChild(buildStopRow(videoId, dayIdx, DATA[videoId].days[dayIdx].stops.length - 1));
+    refreshDayDistanceWarning(videoId, dayIdx, block);
+  }
+  function blankStop(name) {
+    return { name: name || "", category: "sight", description: "", tip: "", photo_url: "", photo_is_fallback: false, is_specific_name: true, booking_url: "", expedia_url: "", property_type: "", area_label: "", transfer_note: "", maps_url_override: "" };
+  }
+
+  async function doSearch() {
+    const name = nameInput.value.trim();
+    if (!name) return;
+    searchBtn.disabled = true;
+    searchBtn.querySelector("span").textContent = "Searching…";
+    statusEl.classList.add("hidden");
+    try {
+      const result = await apiGet(`/admin/search-place?name=${encodeURIComponent(name)}&destination=${encodeURIComponent(DATA[videoId].destination)}`);
+      if (result.found) {
+        appendNewStop({
+          name: result.name, category: "sight", description: "", tip: "",
+          photo_url: result.photo_url || "", photo_is_fallback: !result.photo_url,
+          is_specific_name: true, booking_url: "", expedia_url: "",
+          property_type: "", area_label: result.area_label || "", transfer_note: "",
+          maps_url_override: "", lat: result.lat, lng: result.lng,
+          place_type: result.place_type || "", address: result.address || "",
+          opening_hours_weekly: result.opening_hours_weekly || [],
+          rating: result.rating || 0, user_rating_count: result.user_rating_count || 0,
+          price_level: result.price_level || "", is_free: result.is_free || false,
+          is_likely_paid: result.is_likely_paid || false,
+        });
+        searchRow.classList.add("hidden");
+        nameInput.value = "";
+      } else {
+        statusEl.textContent = `No confident Google match for "${name}" — added with just the name; fill in the rest manually.`;
+        statusEl.classList.remove("hidden");
+        appendNewStop(blankStop(name));
+        searchRow.classList.add("hidden");
+        nameInput.value = "";
+      }
+    } catch (e) {
+      statusEl.textContent = `Search failed: ${e.message}`;
+      statusEl.classList.remove("hidden");
+    } finally {
+      searchBtn.disabled = false;
+      searchBtn.querySelector("span").textContent = "Search";
+    }
+  }
+  searchBtn.addEventListener("click", doSearch);
+  nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
+  searchRow.querySelector(".add-stop-cancel-btn").addEventListener("click", () => {
+    searchRow.classList.add("hidden");
+    nameInput.value = "";
+  });
+
+  const addBtn = makePillBtn("Add stop", "pill-gray", () => {
+    searchRow.classList.remove("hidden");
+    statusEl.classList.add("hidden");
+    nameInput.focus();
   }, plusIconSvg());
   addBtn.classList.add("text-xs");
   block.appendChild(addBtn);
 
+  refreshDayDistanceWarning(videoId, dayIdx, block);
   return block;
 }
 
@@ -1213,10 +1328,16 @@ function buildStopRow(videoId, dayIdx, stopIdx) {
   row.querySelector(".stop-maps-override").addEventListener("input", (e) => { stop.maps_url_override = e.target.value; });
   row.querySelector(".stop-tip").addEventListener("input", (e) => { stop.tip = e.target.value; });
   row.querySelector(".delete-stop-btn").addEventListener("click", () => {
+    // Dec 21 2026 (Gerry): confirm before removing — this only clears
+    // the in-editor draft; nothing is deleted on the server until "Save
+    // changes" is clicked (Cancel on the editor discards it as before).
+    if (!confirm(`Remove "${stop.name || "this stop"}" from the itinerary?`)) return;
     const stops = DATA[videoId].days[dayIdx].stops;
     const pos = stops.indexOf(stop);
     if (pos > -1) stops.splice(pos, 1);
     row.remove();
+    const block = row.closest(".day-block");
+    if (block) refreshDayDistanceWarning(videoId, dayIdx, block);
   });
 
   return row;

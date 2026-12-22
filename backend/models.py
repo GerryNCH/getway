@@ -71,24 +71,37 @@ class Stop(BaseModel):
                             # sublocality component) for EVERY stop, not
                             # just hotels, and never AI-guessed. "" when
                             # Places has no such component.
-    neighborhood_hint: str = ""  # Dec 21 2026 fix (Gerry: "Mary Micro Bar,
-                            # Monti" resolved 156km away in Umbertide; a
-                            # creator-named "bar in Testaccio" resolved to
-                            # Trastevere) — the AI's OWN read of which
-                            # neighbourhood/district the video or
-                            # transcript named for this stop, e.g. "Monti",
-                            # "Testaccio". Filled ONLY when the source
-                            # material actually names one — never guessed
-                            # from the destination or the place's category.
-                            # Used BEFORE Places resolution, as a pre-filter
-                            # (see places.enrich_itinerary_with_photos):
-                            # unlike area_label above (Google's own answer,
-                            # read AFTER a match is already made), this is
-                            # what the match is checked AGAINST — a result
-                            # too far from the destination, or in a
-                            # different, clearly-conflicting neighbourhood,
-                            # gets retried once and then dropped rather
-                            # than kept wrong.
+    on_screen_name: str = ""  # Dec 21 2026 fix (Gerry) — the exact text as
+                            # it visibly appears ON SCREEN for this stop: a
+                            # Google Maps pin/card screenshot, an on-screen
+                            # name caption/label, or similar — transcribed
+                            # VERBATIM (spelling, punctuation, diacritics),
+                            # never paraphrased. Empty unless something
+                            # was actually visible on screen — never filled
+                            # from spoken narration/transcript alone, and
+                            # never guessed. Used in PLACE OF `name` for the
+                            # Places search query when present (see
+                            # places.enrich_itinerary_with_photos) — an
+                            # on-screen name is a far more reliable search
+                            # term than the AI's own reading of the name
+                            # (real bug: "Mary - Microforno e Gelateria",
+                            # clearly visible in Monti, got written up by
+                            # the AI as "Mary Micro Bar" and the vaguer
+                            # name led Places to the wrong branch).
+                            # `name` itself is untouched by this — it's
+                            # still whatever reads best to a traveler.
+                            #
+                            # Dec 21 2026: an earlier version of this field
+                            # (neighborhood_hint) tried to verify a stop's
+                            # neighbourhood against what the creator's
+                            # transcript named — reverted same day: a
+                            # transcript's spoken neighbourhood name proved
+                            # less reliable than what Places itself
+                            # resolves (a real case: transcript said
+                            # "Testaccio", the correct match was actually
+                            # in Trastevere, confirmed on screen) — see
+                            # _stop_location_is_plausible in places.py,
+                            # distance-only now.
     place_type: str = ""  # Google's own human-readable category for this
                             # place (Places' primaryTypeDisplayName, e.g.
                             # "Art museum", "Italian restaurant") — task 8.

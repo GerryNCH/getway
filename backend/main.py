@@ -3220,6 +3220,19 @@ def admin_update_route(video_id: str, itinerary: Itinerary):
     return {"status": "ok", "video_id": video_id}
 
 
+@app.get("/admin/search-place", dependencies=[Depends(verify_admin_secret)])
+def admin_search_place(name: str, destination: str):
+    """
+    Dec 21 2026 (Gerry) — backs the admin panel's "Add stop" button: looks
+    up `name` (scoped to `destination`'s own city) via Google Places
+    (places.search_place_for_admin) and returns enough to build a real
+    Stop client-side. Never raises on "no match" — returns
+    {"found": false} so the panel can show that plainly instead of an
+    error.
+    """
+    return places_module.search_place_for_admin(name, destination)
+
+
 @app.delete("/admin/route/{video_id}", dependencies=[Depends(verify_admin_secret)])
 def admin_delete_route(video_id: str):
     """Permanently deletes a route (the panel's 'Изтрий' button)."""

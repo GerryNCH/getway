@@ -285,7 +285,7 @@ Schema:
           "is_sit_down_restaurant": "\"food\" stops only — true for an actual restaurant/café/bar someone walks into, sits down, and could reserve a table at. false for a market, food hall, food stand/stall, or anywhere else there's no table to book (irrelevant for every other category — always put true there).",
           "property_type": "Hotel stops only — e.g. Boutique Hotel, Beach Resort, Guesthouse, Design Hotel (empty string for non-hotel stops)",
           "area_label": "Hotel stops only — the neighbourhood/area, e.g. Old Town, Beachfront (empty string if not identifiable or not a hotel)",
-          "neighborhood_hint": "The specific neighbourhood/district the video's narration, transcript, or on-screen text actually NAMES for this stop — e.g. 'Monti', 'Testaccio', 'Trastevere'. Fill this in ONLY when the source material names one explicitly for THIS stop — empty string otherwise. Never guess one from the stop's category or the general destination, and never reuse one stop's neighbourhood for another just because they're in the same city — this is checked against the real place Google Places resolves to, and a wrong guess here causes a correct match to be wrongly rejected.",
+          "on_screen_name": "The exact name text ONLY if it's actually visible on screen for this stop — a Google Maps pin/card screenshot, an on-screen caption/label with the business name, a storefront sign you can read, etc. Transcribe it EXACTLY as shown (spelling, punctuation, accents) — never paraphrase, shorten, or clean it up. Empty string if nothing with the name was actually visible on screen — never filled from spoken narration/transcript alone, and never guessed from context.",
           "transfer_note": "How to get here relative to the hotel or previous stop, in general terms — e.g. 'Short walk from Old Town', 'Boat transfer needed', 'Car recommended'. Empty string if you can't confidently judge this."
         }
       ]
@@ -442,23 +442,56 @@ Rules:
 - Group by day using this priority:
   1. If the video itself states day-by-day structure (e.g. "Day 1", "Day 2"
      captions or narration), use that structure exactly.
-  2. Otherwise (e.g. a "Top 10 hidden gems in X" or "best places to visit"
-     compilation with no day structure) — reason about how long each place
-     actually takes to visit, using your knowledge of the destination, then
-     group accordingly:
-       - A major full-day attraction (theme park, day-trip island, large
-         museum complex, multi-hour hike, safari, ski resort) gets its OWN
-         day — don't pack anything else alongside it.
-       - Quick stops (viewpoint, small church, photo spot, café, short
-         walk) can be combined — several in one day IF they're also close
-         to each other geographically.
-       - A half-day attraction (large landmark, big market, boat tour)
-         pairs with at most one or two quick stops, not several.
+  2. Otherwise, if the creator states a total number of days WITHOUT a
+     per-day breakdown (e.g. a title or narration saying "3 days in
+     Rome", "a week in Lisbon" with no "Day 1"/"Day 2" captions anywhere)
+     — use exactly that many days, and spread every stop across them
+     following the pacing rules in step 3 below. Don't invent extra days
+     beyond what the creator stated, and don't compress their stated
+     trip length into fewer days either.
+  3. Otherwise (e.g. a "Top 10 hidden gems in X" or "best places to visit"
+     compilation with no stated day count at all) — decide the number of
+     days yourself from how long everything actually takes, using your
+     knowledge of the destination. Either way, pace each day like a real
+     travel day, not a dumping ground for whatever the AI extracted:
+       - Categorize every stop as you place it: a BIG VISIT (museum,
+         ruins/archaeological site, a guided or walking tour, a large
+         landmark complex, a day-trip) vs. a QUICK STOP (café, casual
+         restaurant, bar, viewpoint, small church, photo spot, short
+         walk, market stall).
+       - At most ~3 big visits per day. A major full-day attraction
+         (theme park, day-trip island, multi-hour hike, safari, ski
+         resort) counts as a full day on its own — don't pack any other
+         big visit alongside it, though a quick food stop before/after
+         is fine.
+       - Weave food/drink stops IN BETWEEN big visits through the day
+         (breakfast or coffee before the first, lunch between two
+         midday ones, dinner after the last) rather than bunching every
+         food stop at the end of the list regardless of when in the day
+         it'd actually happen.
+       - A bar, rooftop bar, or anywhere else people go for evening
+         drinks belongs at the END of its day's stop list (after the
+         day's sightseeing and dinner) — it's an evening activity, not
+         something visited mid-afternoon.
+       - Keep days BALANCED: avoid one day with 6+ stops while another
+         has only 1-2, when the total could reasonably be spread more
+         evenly instead — rebalance by moving a geographically-close
+         quick stop to a lighter day rather than leaving a lopsided
+         split. A real difference in that day's plan (one is a single
+         full-day excursion, another is a packed walking day) is a
+         legitimate reason to differ — an arbitrary leftover pile-up is
+         not.
+       - Group stops that are geographically close to each other into
+         the SAME day — don't split two things a 5-minute walk apart
+         across different days just because they were mentioned far
+         apart in the video.
      There's no fixed number of stops per day — a day can have 1 stop if
-     that's what its size warrants, or 4-5 if they're all quick and nearby.
-     Label each day after its area or theme (e.g. "Old Town & Harbour",
-     "West Coast Beaches") rather than leaving it generic.
-  3. Only fall back to putting everything in Day 1 if there are 3 or fewer
+     that's what its size warrants — but an unbalanced split should come
+     from the stops' own nature (a full-day excursion, a tightly-packed
+     neighborhood), never from carelessness in grouping them. Label each
+     day after its area or theme (e.g. "Old Town & Harbour", "West Coast
+     Beaches") rather than leaving it generic.
+  4. Only fall back to putting everything in Day 1 if there are 3 or fewer
      stops total, or if you cannot confidently place them geographically
      or judge their typical visit length.
 - If a hotel/accommodation is identified, put it in Day 1 (it's the base

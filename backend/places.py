@@ -570,6 +570,77 @@ def resolve_destination_place(name: str) -> dict | None:
     return results[0] if results else None
 
 
+def search_place_for_admin(name: str, destination: str) -> dict:
+    """
+    Dec 21 2026 (Gerry) — backs the admin panel's "Add stop" button: an
+    admin types a place name, this looks it up via Places (scoped to the
+    route's own city — same destination_search_city/resolve_
+    destination_place/_pick_closest_match the main generation pipeline
+    uses, so a manually-added stop is resolved exactly the same way an
+    AI-extracted one would be) and returns enough to build a real Stop
+    client-side: the matched place's own display name (which can differ
+    from what the admin typed), photo, coordinates, and every task-8 fact
+    (place_type/address/area_label/opening hours/rating/price_level/
+    is_free/is_likely_paid).
+
+    `destination` is the route's full destination string (e.g. "Rome,
+    Italy") — same value every other call site in this file passes
+    around; this function derives the city itself, so the admin panel
+    doesn't need to duplicate that multi-city/multi-leg parsing logic.
+
+    Returns {"found": False} (never raises) when nothing confidently
+    matches, or when PLACES_API_KEY isn't configured — the admin panel
+    shows "no match" rather than erroring, and can still add the stop by
+    name alone if they choose to (it just won't have a photo/location
+    until backfilled later, same as any other unconfirmed stop).
+    """
+    name = (name or "").strip()
+    city = destination_search_city(destination or "")
+    if not name or not city or not PLACES_API_KEY:
+        return {"found": False}
+
+    dest_place = resolve_destination_place(destination)
+    anchor = _location_from_place(dest_place) if dest_place else None
+
+    query = name if city.lower() in name.lower() else f"{name}, {city}"
+    candidates, query_core = _search_candidates_for_query(query)
+    if not candidates:
+        return {"found": False}
+
+    photo_url, location, facts = _resolve_candidates(candidates, query_core, anchor)
+    if location is None and not any(facts.values()):
+        return {"found": False}
+
+    # Distance sanity, same 30km rule as fresh generation (Dec 21 2026) —
+    # an admin adding "Mary Micro Bar" in Rome shouldn't be handed a
+    # same-named place in Umbertide either; unlike the generation
+    # pipeline there's no retry/on-screen-name here (there's no video to
+    # read one from) — just report no confident match.
+    if location and anchor and not _stop_location_is_plausible(location, anchor):
+        print(f"[Places] admin search '{query}' matched {_haversine_km(anchor, location):.0f}km from {city} — treating as no match")
+        return {"found": False}
+
+    best = _pick_closest_match(candidates, query_core, anchor)
+    matched_name = (best.get("displayName", {}) or {}).get("text", "").strip() if best else ""
+
+    return {
+        "found": True,
+        "name": matched_name or name,
+        "photo_url": photo_url,
+        "lat": location[0] if location else None,
+        "lng": location[1] if location else None,
+        "place_type": facts["place_type"],
+        "address": facts["address"],
+        "area_label": facts["area_label"],
+        "opening_hours_weekly": facts["opening_hours_weekly"],
+        "rating": facts["rating"],
+        "user_rating_count": facts["user_rating_count"],
+        "price_level": facts["price_level"],
+        "is_free": facts["is_free"],
+        "is_likely_paid": facts["is_likely_paid"],
+    }
+
+
 def destination_matches_place(name: str, place: dict | None) -> bool:
     """
     The name-overlap check that used to be destination_is_real_place's
@@ -1917,6 +1988,22 @@ def enrich_itinerary_with_photos(itinerary) -> None:
         for stop in day.stops:
             is_specific = getattr(stop, "is_specific_name", True)
             name_query = stop.name if city.lower() in stop.name.lower() else f"{stop.name}, {city}"
+            # Dec 21 2026 fix (Gerry): when the AI actually read a name off
+            # the screen (a Maps card, an on-screen caption/sign) — see
+            # models.Stop.on_screen_name — that verbatim text is a far more
+            # reliable PLACES SEARCH term than the AI's own (sometimes
+            # imprecise) reading of the name: "Mary - Microforno e
+            # Gelateria" visible on screen got written up as "Mary Micro
+            # Bar", and the vaguer name led Places to the wrong branch.
+            # search_query drives the actual Places lookup below;
+            # name_query (unchanged) still drives logging and the
+            # Unsplash/category fallbacks further down, and stop.name
+            # itself — what the traveler sees — is untouched either way.
+            on_screen_name = (getattr(stop, "on_screen_name", "") or "").strip()
+            if on_screen_name:
+                search_query = on_screen_name if city.lower() in on_screen_name.lower() else f"{on_screen_name}, {city}"
+            else:
+                search_query = name_query
 
             # Nov 2026 (task 14): a generic activity description ("Snorkelling
             # with sea turtles, Oahu", "ATV Ride Experience, Ubud") was never
@@ -2011,8 +2098,10 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                 # Don't double up the city if the AI already wrote it into
                 # the name (e.g. "Nile Corniche, Cairo") — searching
                 # "Nile Corniche, Cairo, Cairo & Luxor" is redundant and
-                # doesn't help Places match the right place.
-                candidates, query_core = _search_candidates_for_query(name_query)
+                # doesn't help Places match the right place. Uses
+                # search_query (on_screen_name when the AI actually read
+                # one off the screen, name_query otherwise — see above).
+                candidates, query_core = _search_candidates_for_query(search_query)
                 # Zócalo-parenthetical retry (Nov 2026 — Mexico City): when
                 # the stop's name has a parenthetical annotation like
                 # "Zócalo (Plaza de la Constitución)" and the full form
@@ -2022,12 +2111,12 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                 # cleanly. Costs one extra Places call, only on an
                 # otherwise-empty result.
                 if not candidates:
-                    q_core_only, _, rest = name_query.partition(",")
+                    q_core_only, _, rest = search_query.partition(",")
                     if "(" in q_core_only:
                         stripped_core = _strip_parenthetical(q_core_only)
                         if stripped_core and stripped_core != q_core_only:
                             retry_query = f"{stripped_core},{rest}" if rest else stripped_core
-                            print(f"[Places] No match for '{name_query}' — retrying without parenthetical as '{retry_query}'")
+                            print(f"[Places] No match for '{search_query}' — retrying without parenthetical as '{retry_query}'")
                             candidates, query_core = _search_candidates_for_query(retry_query)
                 day_entries.append((stop, candidates, query_core, name_query, is_specific))
             else:
@@ -2057,42 +2146,36 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                 stop.photo_url, location, facts = _resolve_candidates(candidates, query_core, day_anchor)  # Places photo — no Unsplash attribution needed
 
                 # Dec 21 2026 fix (Gerry: "Mary Micro Bar, Monti" resolved
-                # 156km away in Umbertide; a creator-named "bar in
-                # Testaccio" resolved to Trastevere instead) — day_anchor
-                # above only PICKS among several candidates, it never
-                # REJECTS the one answer Places gave back when there's
-                # only one (or when every candidate happens to be far).
-                # Checked against destination_anchor specifically, NOT
-                # day_anchor: day_anchor is itself built (pass 1, above)
-                # from a provisional pick that can be this exact same
-                # wrong-city/wrong-area match — e.g. a day with only one
-                # stop, which resolves far away, makes day_anchor THE far
-                # location, silently defeating any check against it. The
-                # whole-trip anchor is Gerry's own "градa на маршрута"
-                # (the route's city) and doesn't share that failure mode.
-                # Too far from it, or the matched place's own
-                # Places-reported neighbourhood plainly conflicts with
-                # what the creator actually named (stop.neighborhood_hint)
-                # — retry once with the neighbourhood folded explicitly
-                # into the query, then drop the stop rather than keep a
-                # confidently wrong match. Never triggered with no
-                # location, or no destination anchor, at all.
-                if location and destination_anchor and not _stop_location_is_plausible(
-                    location, destination_anchor, getattr(stop, "neighborhood_hint", ""), facts.get("area_label", "")
-                ):
+                # 156km away in Umbertide) — day_anchor above only PICKS
+                # among several candidates, it never REJECTS the one
+                # answer Places gave back when there's only one (or when
+                # every candidate happens to be far). Checked against
+                # destination_anchor specifically, NOT day_anchor:
+                # day_anchor is itself built (pass 1, above) from a
+                # provisional pick that can be this exact same wrong-city
+                # match — e.g. a day with only one stop, which resolves
+                # far away, makes day_anchor THE far location, silently
+                # defeating any check against it. The whole-trip anchor is
+                # Gerry's own "градa на маршрута" (the route's city) and
+                # doesn't share that failure mode.
+                if location and destination_anchor and not _stop_location_is_plausible(location, destination_anchor):
                     retried_ok = False
-                    hint = getattr(stop, "neighborhood_hint", "")
-                    if hint:
-                        retry_query = f"{query_core}, {hint}, {city}"
-                        retry_candidates, retry_core = _search_candidates_for_query(retry_query)
+                    # Dec 22 2026 fix (Gerry): retry once with the plain
+                    # "name + city" query before dropping. Only meaningful
+                    # when the first attempt used on_screen_name instead
+                    # of name_query (see search_query above) — otherwise
+                    # this retry would just repeat the exact same query
+                    # and get the exact same answer, so it's skipped.
+                    if search_query != name_query:
+                        retry_candidates, retry_core = _search_candidates_for_query(name_query)
                         if retry_candidates:
                             retry_photo, retry_location, retry_facts = _resolve_candidates(retry_candidates, retry_core, destination_anchor)
-                            if retry_location and _stop_location_is_plausible(retry_location, destination_anchor, hint, retry_facts.get("area_label", "")):
+                            if retry_location and _stop_location_is_plausible(retry_location, destination_anchor):
                                 stop.photo_url, location, facts = retry_photo, retry_location, retry_facts
                                 retried_ok = True
-                                print(f"[Places] '{name_query}' retried with neighbourhood '{hint}' → now within range")
+                                print(f"[Places] '{search_query}' was too far — retried with '{name_query}' → now within range")
                     if not retried_ok:
-                        print(f"[Places] Dropping stop '{stop.name}' — resolved match failed the destination/neighbourhood check (no confident closer candidate)")
+                        print(f"[Places] Dropping stop '{stop.name}' — resolved match is too far from the destination ({_haversine_km(destination_anchor, location):.0f}km)")
                         stops_to_drop.add(id(stop))
                         stop.photo_url = ""
                         location = None
@@ -2166,68 +2249,31 @@ _MAX_STOP_DISTANCE_STRICT_KM = 30.0  # Gerry's Dec 21 2026 tightened threshold
                                        # _MAX_STOP_DISTANCE_FROM_ANCHOR_KM
                                        # above (60km, used only to RANK
                                        # candidates, never to reject one),
-                                       # so this stricter reject-and-retry
-                                       # behavior stays scoped to fresh
-                                       # video-route generation
-                                       # (enrich_itinerary_with_photos) and
-                                       # doesn't change BYOT/hotel-search/
-                                       # backfill behavior elsewhere.
+                                       # so this stricter reject behavior
+                                       # stays scoped to fresh video-route
+                                       # generation (enrich_itinerary_with_
+                                       # photos) and doesn't change BYOT/
+                                       # hotel-search/backfill behavior
+                                       # elsewhere. Distance-only (Dec 21
+                                       # 2026, same day): an earlier version
+                                       # of this also checked the stop's
+                                       # neighbourhood against a creator-
+                                       # named hint — reverted same day,
+                                       # see models.Stop.on_screen_name's
+                                       # docstring for why.
 
 
-def _normalize_area_text(text: str) -> str:
+def _stop_location_is_plausible(location: tuple[float, float], anchor: tuple[float, float]) -> bool:
     """
-    Lowercase + accent-stripped form for comparing a creator-named
-    neighbourhood against Google's own label — Dec 21 2026 fix (Gerry:
-    the comparison must be case/accent-insensitive, e.g. matching
-    "Rione Monti" to "Monti" regardless of capitalization or diacritics).
-    Punctuation/whitespace are left alone (unlike _gyg_normalize
-    elsewhere in this file, which also collapses those to hyphens for
-    slug matching) — a plain substring check below is enough once case
-    and accents are out of the way.
+    Dec 21 2026 fix (Gerry: "Mary Micro Bar, Monti" resolved 156km away in
+    Umbertide) — the actual geo-sanity check applied to a stop's resolved
+    Places match, on top of (not instead of) _pick_closest_match's
+    existing "prefer the closest candidate" logic: rejects a match that's
+    too far from the destination (_MAX_STOP_DISTANCE_STRICT_KM — tighter
+    than _MAX_STOP_DISTANCE_FROM_ANCHOR_KM, which only ranks candidates
+    and never rejects one).
     """
-    import unicodedata
-    text = unicodedata.normalize("NFKD", text or "")
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return text.strip().lower()
-
-
-def _area_label_plausibly_matches(hint: str, area_label: str) -> bool:
-    """
-    Loose match between a creator-named neighbourhood (Stop.neighborhood_hint)
-    and the neighbourhood Google's own addressComponents reports for the
-    resolved place (Stop.area_label). Case/accent-insensitive substring
-    check either direction — handles e.g. "Trastevere" vs "Rione
-    Trastevere", or an accented variant of either, without needing an
-    exact string match. Returns True (no conflict) whenever either side
-    is empty: an empty value means "nothing to check against" (in
-    particular, Google returning no neighbourhood for a place is never
-    by itself a reason to drop that stop) — this function only ever
-    REJECTS a match when both a hint and a resolved label exist and
-    plainly disagree.
-    """
-    if not hint or not area_label:
-        return True
-    h, a = _normalize_area_text(hint), _normalize_area_text(area_label)
-    return h in a or a in h
-
-
-def _stop_location_is_plausible(
-    location: tuple[float, float], anchor: tuple[float, float],
-    neighborhood_hint: str, resolved_area_label: str,
-) -> bool:
-    """
-    Dec 21 2026 fix (Gerry) — the actual geo-sanity check applied to a
-    stop's resolved Places match, on top of (not instead of)
-    _pick_closest_match's existing "prefer the closest candidate" logic:
-    rejects a match that's either too far from today's own anchor
-    (_MAX_STOP_DISTANCE_STRICT_KM — tighter than
-    _MAX_STOP_DISTANCE_FROM_ANCHOR_KM, which only ranks candidates and
-    never rejects one), or in a neighbourhood that plainly conflicts with
-    what the creator actually named (see _area_label_plausibly_matches).
-    """
-    if _haversine_km(anchor, location) > _MAX_STOP_DISTANCE_STRICT_KM:
-        return False
-    return _area_label_plausibly_matches(neighborhood_hint, resolved_area_label)
+    return _haversine_km(anchor, location) <= _MAX_STOP_DISTANCE_STRICT_KM
 
 
 def backfill_destination_country(itinerary) -> bool:

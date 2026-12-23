@@ -622,6 +622,11 @@ def search_place_for_admin(name: str, destination: str) -> dict:
 
     best = _pick_closest_match(candidates, query_core, anchor)
     matched_name = (best.get("displayName", {}) or {}).get("text", "").strip() if best else ""
+    # Dec 23 2026 (Gerry) — this is an unsupervised auto-pick (the
+    # editor's "+ Add stop" quick search types a name and gets ONE result
+    # back, no picker) — same risk class as fresh generation, flagged the
+    # same way.
+    uncertain_match = _is_uncertain_match(best, query_core)
 
     return {
         "found": True,
@@ -638,7 +643,88 @@ def search_place_for_admin(name: str, destination: str) -> dict:
         "price_level": facts["price_level"],
         "is_free": facts["is_free"],
         "is_likely_paid": facts["is_likely_paid"],
+        "uncertain_match": uncertain_match,
+        "matched_google_name": matched_name if uncertain_match else "",
     }
+
+
+def search_place_candidates_for_admin(name: str, destination: str, context_hint: str = "", max_results: int = 3) -> list[dict]:
+    """
+    Dec 23 2026 (Gerry, AI Check "missing places" Add button) — unlike
+    search_place_for_admin above (which auto-picks ONE best match, used
+    by the editor's own "+ Add stop" search), this returns up to
+    `max_results` full candidates for the admin to pick from themselves.
+    Needed specifically for the AI Check's missing-places flow: there the
+    search query comes from an independent Haiku re-read of the video
+    transcript, not an admin typing an exact known name, so auto-picking
+    Google's own #1 result risks adding the wrong business — confirmed
+    live: "Mary" auto-added "Mary Rome Apartment" (an unrelated listing)
+    instead of the actual bar/bakery the creator visited.
+
+    `name` is the place's own name (e.g. "Mary"). `context_hint` is
+    optional extra search context (place-type + neighbourhood, e.g.
+    "micro bar bakery Monti") used to sharpen GOOGLE'S OWN search
+    ranking/recall — it's folded into the Places query text, but kept
+    OUT of the plausibility check (_search_candidates_for_query's
+    match_name param pins that to `name` alone), since a real, correctly
+    named candidate's own Google listing won't necessarily also say
+    "bakery" or "Monti".
+
+    Each returned dict has the same shape as search_place_for_admin's
+    single-match return value (minus "found"), all derived from the ONE
+    Places Text Search call's own response — picking one of these later
+    costs no extra Places call. Ranked by distance to the route's own
+    destination anchor (same anchor search_place_for_admin uses), closest
+    first. Returns [] when nothing found or PLACES_API_KEY isn't set.
+    """
+    city = destination_search_city(destination or "")
+    name = (name or "").strip()
+    context_hint = (context_hint or "").strip()
+    if not name or not PLACES_API_KEY:
+        return []
+
+    dest_place = resolve_destination_place(destination)
+    anchor = _location_from_place(dest_place) if dest_place else None
+
+    search_terms = f"{name} {context_hint}".strip() if context_hint else name
+    full_query = search_terms if (city and city.lower() in search_terms.lower()) else (f"{search_terms}, {city}" if city else search_terms)
+    candidates, query_core = _search_candidates_for_query(full_query, match_name=name)
+    if not candidates:
+        return []
+
+    def _dist_km(p):
+        loc = _location_from_place(p)
+        return _haversine_km(anchor, loc) if (loc and anchor) else None
+
+    ranked = sorted(candidates, key=lambda p: (_dist_km(p) is None, _dist_km(p) or 0))
+
+    results = []
+    for p in ranked[:max_results]:
+        loc = _location_from_place(p)
+        facts = _facts_from_place(p, stop_name=query_core)
+        photo_url = ""
+        photos = p.get("photos", [])
+        if photos:
+            photo_candidates = photos[:5]
+            landscape = [ph for ph in photo_candidates if ph.get("widthPx", 0) > ph.get("heightPx", 0)]
+            best_photo = max(landscape or photo_candidates, key=lambda ph: ph.get("widthPx", 0))
+            photo_url = _build_photo_url(best_photo.get("name", ""), 400)
+        results.append({
+            "name": (p.get("displayName", {}) or {}).get("text", "").strip(),
+            "photo_url": photo_url,
+            "lat": loc[0] if loc else None,
+            "lng": loc[1] if loc else None,
+            "place_type": facts["place_type"],
+            "address": facts["address"],
+            "area_label": facts["area_label"],
+            "opening_hours_weekly": facts["opening_hours_weekly"],
+            "rating": facts["rating"],
+            "user_rating_count": facts["user_rating_count"],
+            "price_level": facts["price_level"],
+            "is_free": facts["is_free"],
+            "is_likely_paid": facts["is_likely_paid"],
+        })
+    return results
 
 
 def destination_matches_place(name: str, place: dict | None) -> bool:
@@ -1007,6 +1093,30 @@ def _pick_closest_match(candidates: list[dict], query_core: str, anchor: tuple[f
         name = best_place.get("displayName", {}).get("text", "")
         print(f"[Places] '{query_core}' best match '{name}' is {best_dist:.0f}km from the destination anchor — no closer candidate, using it anyway")
     return best_place
+
+
+def _is_uncertain_match(place: dict | None, query_core: str) -> bool:
+    """
+    Dec 23 2026 (Gerry: "mark a fallback-resolved stop as uncertain, don't
+    let a wrong place like 'Mary Rome Apartment' slip in silently") — True
+    when `place` (whatever _pick_closest_match ultimately chose) does NOT
+    itself plausibly name-match `query_core`. That only happens when
+    _search_candidates_for_query's raw-fallback kicked in (see that
+    function's docstring — triggered when NOTHING in Google's results
+    passed the loose word-overlap check, so Google's own top-ranked
+    result was used anyway rather than dropping the stop's coordinates
+    entirely).
+
+    Recomputed post-hoc here instead of threading a bool through every
+    _search_candidates_for_query call site (there are several, most of
+    which don't attach this to a Stop at all) — cheap (same
+    word-overlap check, just re-run once on the FINAL winner) and keeps
+    every other caller untouched.
+    """
+    if not place:
+        return False
+    display_name = (place.get("displayName") or {}).get("text", "")
+    return not _names_plausibly_match(query_core, display_name)
 
 
 def _location_from_place(place: dict) -> tuple[float, float] | None:
@@ -1405,7 +1515,7 @@ def _get_place_photo_location_and_facts(query: str, max_width: int = 800, anchor
     return _get_place_photo_location_and_facts_core(retry_query, max_width, anchor)
 
 
-def _search_candidates_for_query(query: str) -> tuple[list[dict], str]:
+def _search_candidates_for_query(query: str, match_name: str = "") -> tuple[list[dict], str]:
     """
     Front half of _get_place_photo_location_and_facts_core: runs the
     Places Text Search for `query` and returns its name-matching
@@ -1418,6 +1528,17 @@ def _search_candidates_for_query(query: str) -> tuple[list[dict], str]:
     re-anchoring pass — can do so by calling _resolve_candidates twice on
     this SAME list, without paying for a second Places call just to
     re-rank results it already has.
+
+    `match_name` (Dec 23 2026, AI Check "Add" picker fix): override for
+    the plausibility check below, used when `query` carries EXTRA search
+    context beyond the place's own name (place-type hint + neighbourhood
+    — e.g. query="Mary micro bar bakery Monti Rome" but the place is just
+    named "Mary"). Without this, the word-overlap ratio gets diluted by
+    all the extra context words and can reject a real, correctly-named
+    candidate just because its own Google listing doesn't also say
+    "bakery" or "Monti". Omit it (every call site but
+    search_place_candidates_for_admin does) to keep the old behavior:
+    query_core derived from `query` itself.
     """
     # max_results raised 3 -> 5 (Nov 2026 wrong-branch fix): one Places
     # Text Search call either way (cost is per-request, not per-result),
@@ -1425,11 +1546,28 @@ def _search_candidates_for_query(query: str) -> tuple[list[dict], str]:
     # Google's own text relevance — _pick_closest_match can only prefer
     # the geographically-closer candidate if it's actually in this list.
     places = _search_places(query, max_results=5)
-    query_core = query.split(",")[0]  # drop the appended city for the name comparison
+    query_core = match_name.strip() if match_name.strip() else query.split(",")[0]
     if not places:
         print(f"[Places] No places found for '{query}'")
         return [], query_core
     name_matches = [p for p in places if _names_plausibly_match(query_core, p.get("displayName", {}).get("text", ""))]
+    if not name_matches:
+        # Dec 23 2026 fix (Gerry, "Villa Medici missing coordinates"): a
+        # real, correctly-ranked place can have a Google listing name that
+        # shares NO words with how a traveler/the AI names it — Villa
+        # Medici's own Google listing is "Académie de France à Rome", zero
+        # word overlap with "Villa Medici", so the loose name check above
+        # rejected it outright even though it was Google's #1-ranked,
+        # correct result. Falling back to Google's own raw search ranking
+        # (instead of giving up with an empty list) still goes through the
+        # caller's anchor-based pick (_pick_closest_match) and the
+        # geo-sanity check further downstream
+        # (places._stop_location_is_plausible) — both still guard against
+        # a truly wrong/unrelated result; this only stops a REAL match
+        # from being thrown away before either one gets a chance to see it.
+        print(f"[Places] No name-overlap match for '{query}' among {len(places)} result(s) — "
+              f"using Google's own top ranking instead of dropping the stop")
+        return places, query_core
     return name_matches, query_core
 
 
@@ -2144,6 +2282,13 @@ def enrich_itinerary_with_photos(itinerary) -> None:
         for stop, candidates, query_core, name_query, is_specific in day_entries:
             if candidates:
                 stop.photo_url, location, facts = _resolve_candidates(candidates, query_core, day_anchor)  # Places photo — no Unsplash attribution needed
+                # Dec 23 2026 (Gerry, uncertain-match flagging) — tracks
+                # whichever (candidates, query_core, anchor) triple ends up
+                # actually winning below, including the distance retry a
+                # few lines down, so the post-hoc _is_uncertain_match check
+                # at the bottom of this block re-picks against the SAME
+                # data that produced stop.lat/lng, not pass 2's first try.
+                winning_candidates, winning_core, winning_anchor = candidates, query_core, day_anchor
 
                 # Dec 21 2026 fix (Gerry: "Mary Micro Bar, Monti" resolved
                 # 156km away in Umbertide) — day_anchor above only PICKS
@@ -2172,6 +2317,7 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                             retry_photo, retry_location, retry_facts = _resolve_candidates(retry_candidates, retry_core, destination_anchor)
                             if retry_location and _stop_location_is_plausible(retry_location, destination_anchor):
                                 stop.photo_url, location, facts = retry_photo, retry_location, retry_facts
+                                winning_candidates, winning_core, winning_anchor = retry_candidates, retry_core, destination_anchor
                                 retried_ok = True
                                 print(f"[Places] '{search_query}' was too far — retried with '{name_query}' → now within range")
                     if not retried_ok:
@@ -2180,11 +2326,25 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                         stop.photo_url = ""
                         location = None
                         facts = _empty_facts()
+                        winning_candidates = []  # dropped — nothing to flag as uncertain either
 
                 if location is None and not any(facts.values()):
                     print(f"[Places] No confident name match for '{name_query}' — skipping photo rather than risk a wrong one")
                 if location:
                     stop.lat, stop.lng = location
+
+                # Dec 23 2026 (Gerry: "mark a fallback-resolved stop as
+                # uncertain") — re-picks against whichever candidate set
+                # actually won above (free, no extra Places call) and
+                # flags it when that pick never plausibly name-matched in
+                # the first place — see _search_candidates_for_query's
+                # raw-fallback and _is_uncertain_match's docstrings.
+                if winning_candidates:
+                    picked_place = _pick_closest_match(winning_candidates, winning_core, winning_anchor)
+                    stop.match_uncertain = _is_uncertain_match(picked_place, winning_core)
+                    if stop.match_uncertain:
+                        stop.matched_google_name = (picked_place.get("displayName", {}) or {}).get("text", "") if picked_place else ""
+                        print(f"[Places] '{winning_core}' — uncertain match, Google returned '{stop.matched_google_name}' (flagged for admin review)")
                 # Task 8: facts (place_type/address/area_label/opening
                 # hours/rating/price_level), plus task 13's is_free, come
                 # ONLY from Places, never from the AI — see
@@ -2403,6 +2563,16 @@ def backfill_stop_facts(itinerary) -> int:
             stop.is_likely_paid = facts["is_likely_paid"]
             if location:
                 stop.lat, stop.lng = location
+
+            # Dec 23 2026 (Gerry) — this is the AI Check's "auto-fix" path
+            # (an unsupervised re-resolve, same risk class as fresh
+            # generation) — flag it the same way enrich_itinerary_with_photos
+            # does. Free, no extra Places call.
+            picked_place = _pick_closest_match(candidates, query_core, day_anchor)
+            stop.match_uncertain = _is_uncertain_match(picked_place, query_core)
+            if stop.match_uncertain:
+                stop.matched_google_name = (picked_place.get("displayName", {}) or {}).get("text", "") if picked_place else ""
+                print(f"[Backfill] '{query_core}' — uncertain match, Google returned '{stop.matched_google_name}' (flagged for admin review)")
             database.upsert_stop_cache(
                 city, stop.name, stop.photo_url or photo_url,
                 maps_url_override=stop.maps_url_override or "",

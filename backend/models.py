@@ -213,6 +213,33 @@ class Stop(BaseModel):
                                     # button when both are false (genuinely
                                     # unsure — Gerry's rule: don't assert
                                     # either way).
+    match_uncertain: bool = False  # Dec 23 2026 fix (Gerry: "Villa Medici
+                                     # missing coordinates" led to finding
+                                     # places._search_candidates_for_query's
+                                     # fallback — when NO Places result
+                                     # plausibly name-matches the stop,
+                                     # Google's own top-ranked raw result is
+                                     # used anyway rather than dropping the
+                                     # stop's coordinates entirely). True
+                                     # whenever a stop's photo/coordinates/
+                                     # facts came from THAT fallback path —
+                                     # a real risk of a wrong business
+                                     # (confirmed live: "Mary" -> "Mary Rome
+                                     # Apartment", an unrelated listing).
+                                     # Always False for a normal confident
+                                     # name match, and for itineraries
+                                     # generated before this field existed.
+                                     # Surfaced in the admin editor (⚠️
+                                     # "check this place") and as an AI
+                                     # Check issue — never shown to the
+                                     # public site visitor.
+    matched_google_name: str = ""  # The actual Google displayName that was
+                                     # used, ONLY set alongside
+                                     # match_uncertain=True — lets the admin
+                                     # see at a glance what Google actually
+                                     # matched this stop to, without having
+                                     # to open Google Maps themselves first.
+                                     # "" whenever match_uncertain is False.
     estimated_price: str = ""  # Build Your Own Trip stops only — carried
                                  # through from TripCandidate.estimated_price
                                  # (e.g. "€16"). Empty for video-extracted

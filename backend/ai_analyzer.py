@@ -14,10 +14,11 @@ import json
 import re
 import time
 import urllib.parse
+from collections import deque
 from datetime import date, timedelta
 
 import anthropic
-from models import Itinerary
+from models import Itinerary, DayPlan
 
 _client = anthropic.Anthropic()
 
@@ -551,6 +552,88 @@ def dedupe_landmark_stops(itinerary: Itinerary) -> int:
             kept.append(stop)
         day.stops = kept
     return dropped
+
+
+# Dec 23 2026 (Gerry route-quality pass) — "big visit" = a stop a
+# traveler actually GOES to see or do (sight/activity/beach/village), as
+# opposed to a quick food/bar stop woven in between them (never counted
+# toward the cap) or the hotel (not a daily activity).
+_BIG_VISIT_CATEGORIES = {"sight", "activity", "beach", "village"}
+_MAX_BIG_VISITS_PER_DAY = 3
+
+
+def enforce_day_pacing_cap(itinerary: Itinerary) -> int:
+    """
+    Dec 23 2026 (Gerry route-quality pass): the day-grouping prompt
+    already tells the AI to cap ~3 big visits a day (see analyse_frames'
+    system prompt) — confirmed live that the prompt ALONE isn't reliable
+    (the exact same @skyytje Rome video produced 2 well-paced days on one
+    generation and a single 6-stop day — 3 big visits + 3 bars — on the
+    next "Generate again"), so this enforces the cap deterministically
+    after the fact instead of just hoping the model follows it.
+
+    Walks each day's stops in order and starts a new "block" at every
+    big-visit stop, so each big visit keeps the food/bar stops that were
+    scheduled right after it — the same grouping Gerry's own rule
+    describes ("кафенета, барове и ресторанти се добавят между тях").
+    Any stop before the first big visit of the day (e.g. a hotel) stays
+    attached to the first block, never split off on its own.
+
+    Once a day has more than _MAX_BIG_VISITS_PER_DAY big-visit blocks,
+    everything from the (_MAX_BIG_VISITS_PER_DAY + 1)-th block onward
+    moves to a brand-new day inserted immediately after the original —
+    labelled generically ("{label} (cont.)") since there's no AI-written
+    title for a day that didn't exist a moment ago; Gerry (or the admin
+    panel's own day-label field) can rename it. The new day is re-checked
+    against the same cap too, in case a single day was wildly overloaded
+    (7+ big visits) and needs more than one split.
+
+    Renumbers every day sequentially afterward and keeps itinerary.duration
+    in sync — same convention as drop_unresolved_generic_stops above.
+
+    Mutates itinerary.days in place and returns how many NEW days were
+    inserted this way (0 = nothing to do — every day was already within
+    the cap).
+    """
+    queue = deque(itinerary.days)
+    new_days: list[DayPlan] = []
+    splits_made = 0
+
+    while queue:
+        day = queue.popleft()
+        blocks: list[list] = []
+        preamble: list = []
+        for stop in day.stops:
+            if stop.category in _BIG_VISIT_CATEGORIES:
+                blocks.append([stop])
+            elif blocks:
+                blocks[-1].append(stop)
+            else:
+                preamble.append(stop)
+
+        if len(blocks) <= _MAX_BIG_VISITS_PER_DAY:
+            new_days.append(day)
+            continue
+
+        kept_blocks = blocks[:_MAX_BIG_VISITS_PER_DAY]
+        overflow_blocks = blocks[_MAX_BIG_VISITS_PER_DAY:]
+        day.stops = preamble + [s for block in kept_blocks for s in block]
+        new_days.append(day)
+
+        overflow_stops = [s for block in overflow_blocks for s in block]
+        print(f"[Pacing] Day {day.day} had {len(blocks)} big visits (cap {_MAX_BIG_VISITS_PER_DAY}) — "
+              f"moving {len(overflow_blocks)} of them ({len(overflow_stops)} stop(s)) to a new day")
+        overflow_day = DayPlan(day=0, label=f"{day.label} (cont.)", stops=overflow_stops)
+        splits_made += 1
+        queue.appendleft(overflow_day)  # re-check it too, in case it STILL exceeds the cap
+
+    if splits_made:
+        for i, day in enumerate(new_days):
+            day.day = i + 1
+        n = len(new_days)
+        itinerary.duration = f"{n} day" if n == 1 else f"{n} days"
+    itinerary.days = new_days
+    return splits_made
 
 
 def drop_unresolved_generic_stops(itinerary: Itinerary) -> int:

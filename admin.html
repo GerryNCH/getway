@@ -858,46 +858,71 @@ function qcStatusMeta(status) {
   return { emoji: "🔴", label: "Poor quality", badgeCls: "text-red-700 bg-red-100" };
 }
 
-// Dec 23 2026 (Gerry, "AI Check comparing route to video") — the "Fix"
-// action for a missing_places row: searches Google Places (reusing the
-// same admin-search endpoint the day blocks' own "Add stop" uses) and
-// appends the result to the LAST day — picked as a reasonable default
-// since the check doesn't know which day it belongs on; the admin can
-// then drag it to the right day with today's editor redesign. Falls
-// back to a blank-named stop on no match, same as the day blocks' own
-// add-stop flow. Returns true/false so the caller can decide whether to
-// remove the row from the findings list.
-async function addMissingPlaceAsStop(videoId, card, name) {
+// Dec 23 2026 (Gerry round 2: "Add" auto-added the wrong "Mary") —
+// appends an ALREADY-CHOSEN candidate (one of up to 3 the admin picked
+// from — see searchMissingPlaceCandidates below) to the LAST day, picked
+// as a reasonable default since the check doesn't know which day it
+// belongs on; the admin can drag it to the right day with the editor.
+// `candidate` carries every fact already (search_place_candidates_for_admin
+// returns the full set per candidate), so this needs no extra API call.
+function addMissingPlaceAsStop(videoId, card, candidate) {
   const days = DATA[videoId] && DATA[videoId].days;
   if (!days || !days.length) {
     alert("This route has no days to add a stop to.");
-    return false;
+    return;
   }
   const dayIdx = days.length - 1;
-  try {
-    const result = await apiGet(`/admin/search-place?name=${encodeURIComponent(name)}&destination=${encodeURIComponent(DATA[videoId].destination)}`);
-    const stopData = result.found
-      ? {
-          name: result.name, category: "sight", description: "", tip: "",
-          photo_url: result.photo_url || "", photo_is_fallback: !result.photo_url,
-          is_specific_name: true, booking_url: "", expedia_url: "",
-          property_type: "", area_label: result.area_label || "", transfer_note: "",
-          maps_url_override: "", lat: result.lat, lng: result.lng,
-          place_type: result.place_type || "", address: result.address || "",
-          opening_hours_weekly: result.opening_hours_weekly || [],
-          rating: result.rating || 0, user_rating_count: result.user_rating_count || 0,
-          price_level: result.price_level || "", is_free: result.is_free || false,
-          is_likely_paid: result.is_likely_paid || false,
-        }
-      : { name, category: "sight", description: "", tip: "", photo_url: "", photo_is_fallback: false, is_specific_name: true, booking_url: "", expedia_url: "", property_type: "", area_label: "", transfer_note: "", maps_url_override: "" };
-    days[dayIdx].stops.push(stopData);
-    const block = card.querySelectorAll(".day-block")[dayIdx];
-    if (block) { _rebuildStopsWrap(videoId, dayIdx, block); refreshDayDistanceWarning(videoId, dayIdx, block); }
-    return true;
-  } catch (e) {
-    alert("Add failed: " + e.message);
-    return false;
+  days[dayIdx].stops.push({
+    name: candidate.name, category: "sight", description: "", tip: "",
+    photo_url: candidate.photo_url || "", photo_is_fallback: !candidate.photo_url,
+    is_specific_name: true, booking_url: "", expedia_url: "",
+    property_type: "", area_label: candidate.area_label || "", transfer_note: "",
+    maps_url_override: "", lat: candidate.lat, lng: candidate.lng,
+    place_type: candidate.place_type || "", address: candidate.address || "",
+    opening_hours_weekly: candidate.opening_hours_weekly || [],
+    rating: candidate.rating || 0, user_rating_count: candidate.user_rating_count || 0,
+    price_level: candidate.price_level || "", is_free: candidate.is_free || false,
+    is_likely_paid: candidate.is_likely_paid || false,
+  });
+  const block = card.querySelectorAll(".day-block")[dayIdx];
+  if (block) {
+    _rebuildStopsWrap(videoId, dayIdx, block);
+    refreshDayDistanceWarning(videoId, dayIdx, block);
+    _syncRemoveDayButton(videoId, dayIdx, block);
   }
+}
+
+// "None of these" fallback — adds a blank-facts stop by name alone, same
+// shape the old auto-add flow used on a Places no-match.
+function addMissingPlaceByNameOnly(videoId, card, name) {
+  const days = DATA[videoId] && DATA[videoId].days;
+  if (!days || !days.length) {
+    alert("This route has no days to add a stop to.");
+    return;
+  }
+  const dayIdx = days.length - 1;
+  days[dayIdx].stops.push({ name, category: "sight", description: "", tip: "", photo_url: "", photo_is_fallback: false, is_specific_name: true, booking_url: "", expedia_url: "", property_type: "", area_label: "", transfer_note: "", maps_url_override: "" });
+  const block = card.querySelectorAll(".day-block")[dayIdx];
+  if (block) {
+    _rebuildStopsWrap(videoId, dayIdx, block);
+    refreshDayDistanceWarning(videoId, dayIdx, block);
+    _syncRemoveDayButton(videoId, dayIdx, block);
+  }
+}
+
+// Dec 23 2026 (Gerry round 2) — the "Add" button's search: unlike the
+// day blocks' own "+ Add stop" (which auto-picks Google's best match),
+// this shows the admin up to 3 real candidates to choose from, since the
+// query here comes from an independent Haiku re-read of the transcript
+// rather than an admin typing an exact known name — auto-picking risks
+// adding the wrong branch/business (confirmed live: "Mary" auto-added
+// "Mary Rome Apartment" instead of the actual bar/bakery).
+async function searchMissingPlaceCandidates(videoId, place) {
+  const contextHint = [place.place_type_hint, place.area_hint].filter(Boolean).join(" ");
+  const params = new URLSearchParams({ name: place.name, destination: DATA[videoId].destination });
+  if (contextHint) params.set("context_hint", contextHint);
+  const result = await apiGet(`/admin/search-place-candidates?${params.toString()}`);
+  return result.candidates || [];
 }
 
 function renderQualityCheck(card, result) {
@@ -940,13 +965,16 @@ function renderQualityCheck(card, result) {
          <div class="text-[11px] uppercase tracking-wide text-gray-400 mb-1.5">🔍 Mentioned in the video, not a stop</div>
          <div class="missing-places-list space-y-1.5">
            ${missingPlaces.map((m, i) => `
-             <div class="missing-place-row flex items-center gap-2 text-sm bg-white border border-gray-200 rounded-lg px-3 py-2" data-idx="${i}">
-               <div class="flex-1 min-w-0">
-                 <div class="font-medium">${escapeHtml(m.name)}</div>
-                 ${m.reason ? `<div class="text-xs text-gray-400">${escapeHtml(m.reason)}</div>` : ""}
+             <div class="missing-place-row text-sm bg-white border border-gray-200 rounded-lg px-3 py-2" data-idx="${i}">
+               <div class="flex items-center gap-2">
+                 <div class="flex-1 min-w-0">
+                   <div class="font-medium">${escapeHtml(m.name)}</div>
+                   ${m.reason ? `<div class="text-xs text-gray-400">${escapeHtml(m.reason)}</div>` : ""}
+                 </div>
+                 <button type="button" class="pill-btn pill-purple btn-interactive missing-place-add text-xs"><span>Add</span></button>
+                 <button type="button" class="pill-btn pill-gray btn-interactive missing-place-dismiss text-xs"><span>Dismiss</span></button>
                </div>
-               <button type="button" class="pill-btn pill-purple btn-interactive missing-place-add text-xs"><span>Add</span></button>
-               <button type="button" class="pill-btn pill-gray btn-interactive missing-place-dismiss text-xs"><span>Dismiss</span></button>
+               <div class="missing-place-picker hidden mt-2 space-y-1.5"></div>
              </div>
            `).join("")}
          </div>
@@ -962,20 +990,64 @@ function renderQualityCheck(card, result) {
   `;
   panel.classList.remove("hidden");
 
+  // Dec 23 2026 round 2 (Gerry: "Add" auto-added the wrong "Mary") — the
+  // "Add" button now searches with transcript context (place-type +
+  // neighbourhood hints) and shows up to 3 real candidates to pick from,
+  // instead of silently adding Google's #1 result. Picking a candidate —
+  // or "None of these, add by name only" — happens inside the row's own
+  // picker panel; nothing is added to the route until the admin chooses.
   panel.querySelectorAll(".missing-place-row").forEach((row) => {
     const place = missingPlaces[Number(row.dataset.idx)];
+    const picker = row.querySelector(".missing-place-picker");
     row.querySelector(".missing-place-dismiss").addEventListener("click", () => row.remove());
     row.querySelector(".missing-place-add").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      btn.querySelector("span").textContent = "Adding…";
-      const ok = await addMissingPlaceAsStop(card.dataset.video, card, place.name);
-      if (ok) {
-        row.remove();
-      } else {
+      btn.querySelector("span").textContent = "Searching…";
+      let candidates = [];
+      try {
+        candidates = await searchMissingPlaceCandidates(card.dataset.video, place);
+      } catch (err) {
+        alert("Search failed: " + err.message);
         btn.disabled = false;
         btn.querySelector("span").textContent = "Add";
+        return;
       }
+      btn.disabled = false;
+      btn.querySelector("span").textContent = "Add";
+
+      const candidateHtml = candidates.map((c, ci) => `
+        <button type="button" data-ci="${ci}" class="missing-place-candidate btn-interactive w-full text-left flex items-center gap-2 bg-gray-50 hover:bg-violet-50 border border-gray-200 rounded-lg px-2.5 py-1.5">
+          ${c.photo_url ? `<img src="${c.photo_url}" class="w-9 h-9 rounded object-cover flex-shrink-0" alt="">` : `<div class="w-9 h-9 rounded bg-gray-200 flex-shrink-0"></div>`}
+          <div class="min-w-0 flex-1">
+            <div class="font-medium truncate">${escapeHtml(c.name)}</div>
+            <div class="text-xs text-gray-400 truncate">${escapeHtml([c.place_type, c.address].filter(Boolean).join(" · "))}</div>
+          </div>
+        </button>
+      `).join("");
+      picker.innerHTML = `
+        ${candidates.length ? candidateHtml : `<div class="text-xs text-gray-400 px-1">No Google match found.</div>`}
+        <div class="flex gap-2 pt-1">
+          <button type="button" class="missing-place-byname pill-btn pill-gray text-xs"><span>Add by name only</span></button>
+          <button type="button" class="missing-place-cancel pill-btn pill-gray text-xs"><span>Cancel</span></button>
+        </div>
+      `;
+      picker.classList.remove("hidden");
+
+      picker.querySelectorAll(".missing-place-candidate").forEach((cbtn) => {
+        cbtn.addEventListener("click", () => {
+          addMissingPlaceAsStop(card.dataset.video, card, candidates[Number(cbtn.dataset.ci)]);
+          row.remove();
+        });
+      });
+      picker.querySelector(".missing-place-byname").addEventListener("click", () => {
+        addMissingPlaceByNameOnly(card.dataset.video, card, place.name);
+        row.remove();
+      });
+      picker.querySelector(".missing-place-cancel").addEventListener("click", () => {
+        picker.classList.add("hidden");
+        picker.innerHTML = "";
+      });
     });
   });
 }
@@ -1054,7 +1126,10 @@ function buildEditorBody(item) {
 
   wrap.appendChild(buildMetaRow(item));
 
-  item.days.forEach((day, dayIdx) => wrap.appendChild(buildDayBlock(item.video_id, dayIdx)));
+  const daysWrap = document.createElement("div");
+  daysWrap.className = "days-wrap";
+  wrap.appendChild(daysWrap);
+  _rebuildDaysWrap(item.video_id, daysWrap);
 
   const saveBtn = makePillBtn("Save changes", "pill-purple", () => doSave(item.video_id, wrap), saveIconSvg());
   topActionsRow.appendChild(saveBtn);
@@ -1299,13 +1374,38 @@ function _locateStop(videoId, stopObj) {
 // Mirrors the server's deterministic quality-check criteria
 // (quality_check._deterministic_stop_findings) in plain client-side JS —
 // zero backend/Claude cost, same reasoning as _haversineKm above. Purely
-// a collapsed-row ⚠️ hint, not a judgment call.
-function _stopHasWarning(stop) {
-  if (stop.lat == null || stop.lng == null) return true;
-  if (stop.lat < -90 || stop.lat > 90 || stop.lng < -180 || stop.lng > 180) return true;
+// a collapsed-row ⚠️ hint, not a judgment call. Returns a specific reason
+// string (shown as the icon's hover title) or "" when there's nothing to
+// flag — _stopHasWarning below is just !!this, kept for the one or two
+// call sites that only care whether a warning exists at all.
+function _stopWarningReason(stop) {
+  // Dec 23 2026 (Gerry) — checked FIRST: a stop can have perfectly valid
+  // coordinates/photo and still be the WRONG business (places.py's
+  // raw-fallback picked Google's top result despite no name match) — see
+  // Stop.match_uncertain's docstring. Real-world risk this guards
+  // against: "Mary" auto-resolving to "Mary Rome Apartment".
+  // Single quotes around the name, not double — this string goes
+  // straight into a title="..." HTML attribute below, and escapeHtml
+  // (textContent->innerHTML) does not escape embedded double quotes,
+  // which would otherwise close the attribute early and truncate it.
+  if (stop.match_uncertain) return `Uncertain match — Google returned '${stop.matched_google_name || "?"}' — check this place`;
+  if (stop.lat == null || stop.lng == null) return "Missing coordinates — check details";
+  if (stop.lat < -90 || stop.lat > 90 || stop.lng < -180 || stop.lng > 180) return "Invalid coordinates — check details";
   const photo = String(stop.photo_url || "").trim();
-  if (!photo || photo.includes("picsum.photos")) return true;
-  return false;
+  if (!photo || photo.includes("picsum.photos")) return "Missing photo — check details";
+  return "";
+}
+function _stopHasWarning(stop) {
+  return !!_stopWarningReason(stop);
+}
+// Keeps the ⚠️ icon's visibility AND its hover title in sync — a few
+// in-place edits (photo URL) can change which reason applies, or clear
+// it entirely, without a full row rebuild.
+function _refreshStopWarningIcon(collapsed, stop) {
+  const icon = collapsed.querySelector(".stop-warn-icon");
+  const reason = _stopWarningReason(stop);
+  icon.classList.toggle("hidden", !reason);
+  icon.title = reason;
 }
 
 let _draggedStop = null; // { videoId, stop } — the one stop-row currently mid-drag
@@ -1331,6 +1431,30 @@ function _rebuildDayInContainer(videoId, dayIdx, container) {
   if (!block) return;
   _rebuildStopsWrap(videoId, dayIdx, block);
   refreshDayDistanceWarning(videoId, dayIdx, block);
+  _syncRemoveDayButton(videoId, dayIdx, block);
+}
+
+// Dec 23 2026 (Gerry round 2) — shows/hides the "Remove empty day" button
+// to match the day's CURRENT stop count. Pulled out of buildDayBlock so
+// _rebuildDayInContainer (called after a drag/arrow move empties a day,
+// or fills a previously-empty one back up) can keep it in sync too —
+// buildDayBlock only runs once per block, but stops move in and out of a
+// day far more often than whole days get added/removed.
+function _syncRemoveDayButton(videoId, dayIdx, block) {
+  const day = DATA[videoId].days[dayIdx];
+  let btn = block.querySelector(".remove-empty-day-btn");
+  if (!day.stops.length) {
+    if (!btn) {
+      btn = makePillBtn("Remove empty day", "pill-red", () => {
+        const daysWrapEl = block.closest(".days-wrap");
+        if (daysWrapEl) _removeEmptyDay(videoId, dayIdx, daysWrapEl);
+      }, trashIconSvg());
+      btn.classList.add("text-xs", "ml-2", "remove-empty-day-btn");
+      block.appendChild(btn);
+    }
+  } else if (btn) {
+    btn.remove();
+  }
 }
 
 // Moves `stopObj` to index `destIndex` of day `destDayIdx` (same day or a
@@ -1346,6 +1470,44 @@ function _moveStopTo(videoId, stopObj, destDayIdx, destIndex, container) {
   DATA[videoId].days[destDayIdx].stops.splice(destIndex, 0, stopObj);
   _rebuildDayInContainer(videoId, srcDayIdx, container);
   if (destDayIdx !== srcDayIdx) _rebuildDayInContainer(videoId, destDayIdx, container);
+}
+
+// Dec 23 2026 (Gerry round 2: "+ Add day" button + remove an empty day) —
+// renumbers day.day sequentially (1, 2, 3…) after any add/remove so a
+// day's own label never goes out of sync with its position, and keeps
+// the Duration field in sync with the real day count — same convention
+// ai_analyzer.enforce_day_pacing_cap uses server-side when it splits an
+// overloaded day.
+function _renumberDays(videoId) {
+  const days = DATA[videoId].days;
+  days.forEach((d, i) => { d.day = i + 1; });
+  const n = days.length;
+  DATA[videoId].duration = `${n} day${n === 1 ? "" : "s"}`;
+  const durationInput = document.querySelector(`.bento-card[data-video="${videoId}"] [data-field="duration"]`);
+  if (durationInput) durationInput.value = DATA[videoId].duration;
+}
+
+// Full rebuild of the days section (simpler/safer than patching
+// individual blocks in place, same philosophy as _rebuildStopsWrap) —
+// called on initial render and after any add/remove day.
+function _rebuildDaysWrap(videoId, daysWrap) {
+  daysWrap.innerHTML = "";
+  DATA[videoId].days.forEach((day, dayIdx) => daysWrap.appendChild(buildDayBlock(videoId, dayIdx)));
+
+  const addDayBtn = makePillBtn("+ Add day", "pill-gray", () => {
+    const days = DATA[videoId].days;
+    days.push({ day: days.length + 1, label: `Day ${days.length + 1}`, stops: [] });
+    _renumberDays(videoId);
+    _rebuildDaysWrap(videoId, daysWrap);
+  }, plusIconSvg());
+  addDayBtn.classList.add("mt-2", "text-xs");
+  daysWrap.appendChild(addDayBtn);
+}
+
+function _removeEmptyDay(videoId, dayIdx, daysWrap) {
+  DATA[videoId].days.splice(dayIdx, 1);
+  _renumberDays(videoId);
+  _rebuildDaysWrap(videoId, daysWrap);
 }
 
 function buildDayBlock(videoId, dayIdx) {
@@ -1414,6 +1576,7 @@ function buildDayBlock(videoId, dayIdx) {
     DATA[videoId].days[dayIdx].stops.push(stopData);
     _rebuildStopsWrap(videoId, dayIdx, block);
     refreshDayDistanceWarning(videoId, dayIdx, block);
+    _syncRemoveDayButton(videoId, dayIdx, block);
   }
   function blankStop(name) {
     return { name: name || "", category: "sight", description: "", tip: "", photo_url: "", photo_is_fallback: false, is_specific_name: true, booking_url: "", expedia_url: "", property_type: "", area_label: "", transfer_note: "", maps_url_override: "" };
@@ -1439,7 +1602,13 @@ function buildDayBlock(videoId, dayIdx) {
           rating: result.rating || 0, user_rating_count: result.user_rating_count || 0,
           price_level: result.price_level || "", is_free: result.is_free || false,
           is_likely_paid: result.is_likely_paid || false,
+          match_uncertain: result.uncertain_match || false,
+          matched_google_name: result.matched_google_name || "",
         });
+        if (result.uncertain_match) {
+          statusEl.textContent = `⚠️ Uncertain match — Google returned "${result.matched_google_name}", which didn't clearly match "${name}". Check this is the right place.`;
+          statusEl.classList.remove("hidden");
+        }
         searchRow.classList.add("hidden");
         nameInput.value = "";
       } else {
@@ -1472,6 +1641,13 @@ function buildDayBlock(videoId, dayIdx) {
   addBtn.classList.add("text-xs");
   block.appendChild(addBtn);
 
+  // Dec 23 2026 (Gerry round 2) — an emptied-out day (every stop dragged
+  // elsewhere, or never given one) can be removed outright; only shown
+  // when there's nothing in it to lose, so no confirmation dialog needed.
+  // Kept in sync later too (not just at build time) — see
+  // _syncRemoveDayButton's docstring.
+  _syncRemoveDayButton(videoId, dayIdx, block);
+
   refreshDayDistanceWarning(videoId, dayIdx, block);
   return block;
 }
@@ -1501,7 +1677,7 @@ function buildStopRow(videoId, stop) {
       <button type="button" class="stop-move-up" title="Move up" ${isFirst ? "disabled" : ""}>▲</button>
       <button type="button" class="stop-move-down" title="Move down" ${isLast ? "disabled" : ""}>▼</button>
     </span>
-    <span class="stop-warn-icon ${_stopHasWarning(stop) ? "" : "hidden"}" title="Missing/invalid coordinates or photo — check details">⚠️</span>
+    <span class="stop-warn-icon ${_stopHasWarning(stop) ? "" : "hidden"}" title="${escapeHtml(_stopWarningReason(stop))}">⚠️</span>
     <span class="stop-row-name ${hasName ? "" : "is-untitled"}">${hasName ? escapeHtml(stop.name) : "(untitled stop)"}</span>
     <span class="stop-row-area">${escapeHtml(stop.area_label || "")}</span>
     <button type="button" class="stop-row-remove-quick" title="Remove">${xIconSvg()}</button>
@@ -1511,7 +1687,19 @@ function buildStopRow(videoId, stop) {
 
   const details = document.createElement("div");
   details.className = "stop-row-details hidden";
+  // Dec 23 2026 (Gerry: "don't let a wrong place slip in silently") —
+  // places.py flags a stop whose Places match was resolved via the
+  // raw-fallback (nothing plausibly name-matched Google's own top
+  // result was used anyway) — see Stop.match_uncertain's docstring.
+  // Shown as a visible banner, not just the collapsed row's ⚠️ hover
+  // title, since this is a real "might be the wrong business" risk.
+  const uncertainMatchHtml = stop.match_uncertain
+    ? `<div class="mb-3 text-xs text-amber-800 bg-amber-100 border border-amber-200 rounded-lg px-3 py-2">
+         ⚠️ Uncertain match — check this place. Google returned "${escapeHtml(stop.matched_google_name || "?")}", which didn't clearly match the name on file.
+       </div>`
+    : "";
   details.innerHTML = `
+    ${uncertainMatchHtml}
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3 mt-3">
       <div class="md:col-span-2"><label class="field-label">Name</label><input class="stop-name" value="${escapeHtml(stop.name)}"></div>
       <div><label class="field-label">Category</label><select class="stop-category">${catOptions}</select></div>
@@ -1598,6 +1786,9 @@ function buildStopRow(videoId, stop) {
     const block = row.closest(".day-block");
     if (block) { _rebuildStopsWrap(videoId, loc.dayIdx, block); refreshDayDistanceWarning(videoId, loc.dayIdx, block); }
   });
+  // (up/down arrows never change a day's STOP COUNT, only their order
+  // within the same day, so neither needs _syncRemoveDayButton — only
+  // doRemove below and cross-day drag/drop do.)
 
   // ── Quick remove from the collapsed row (same confirm as the full
   // Remove button below — only clears the in-editor draft; nothing is
@@ -1608,7 +1799,11 @@ function buildStopRow(videoId, stop) {
     if (!loc) return;
     const block = row.closest(".day-block");
     loc.stops.splice(loc.stopIdx, 1);
-    if (block) { _rebuildStopsWrap(videoId, loc.dayIdx, block); refreshDayDistanceWarning(videoId, loc.dayIdx, block); }
+    if (block) {
+      _rebuildStopsWrap(videoId, loc.dayIdx, block);
+      refreshDayDistanceWarning(videoId, loc.dayIdx, block);
+      _syncRemoveDayButton(videoId, loc.dayIdx, block);
+    }
   }
   collapsed.querySelector(".stop-row-remove-quick").addEventListener("click", (e) => { e.stopPropagation(); doRemove(); });
   details.querySelector(".delete-stop-btn").addEventListener("click", doRemove);
@@ -1648,7 +1843,7 @@ function buildStopRow(videoId, stop) {
     stop.photo_url = e.target.value;
     const img = details.querySelector(".stop-photo-preview");
     if (img) { img.classList.add("hidden"); img.src = e.target.value; }
-    collapsed.querySelector(".stop-warn-icon").classList.toggle("hidden", !_stopHasWarning(stop));
+    _refreshStopWarningIcon(collapsed, stop);
   });
   attachUploadZone(details.querySelector(".stop-photo-dropzone"), (url) => {
     stop.photo_url = url;
@@ -1657,7 +1852,7 @@ function buildStopRow(videoId, stop) {
     const img = details.querySelector(".stop-photo-preview");
     img.classList.add("hidden");
     img.src = url;
-    collapsed.querySelector(".stop-warn-icon").classList.toggle("hidden", !_stopHasWarning(stop));
+    _refreshStopWarningIcon(collapsed, stop);
   });
   details.querySelector(".stop-desc").addEventListener("input", (e) => { stop.description = e.target.value; });
   details.querySelector(".stop-property-type").addEventListener("input", (e) => { stop.property_type = e.target.value; });

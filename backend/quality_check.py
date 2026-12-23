@@ -202,17 +202,43 @@ def _centroid_outlier_findings(itinerary: Itinerary) -> dict:
     return findings
 
 
+_BIG_VISIT_CATEGORIES = {"sight", "activity", "beach", "village"}  # mirrors ai_analyzer._BIG_VISIT_CATEGORIES
+_MAX_BIG_VISITS_PER_DAY = 3  # mirrors ai_analyzer._MAX_BIG_VISITS_PER_DAY
+
+
+def _overloaded_day_findings(itinerary: Itinerary) -> dict:
+    """
+    Dec 23 2026 (Gerry route-quality pass) — flags a day with MORE than
+    _MAX_BIG_VISITS_PER_DAY big visits (sight/activity/beach/village).
+    ai_analyzer.enforce_day_pacing_cap already splits this
+    deterministically for every route generated from now on, so this
+    should rarely fire for one of those — it's mainly a safety net for a
+    route generated before Dec 23 2026, or one a manual admin edit
+    (adding 2 more sights to an already-full day) re-overloaded.
+    """
+    findings: dict = {}
+    for day in itinerary.days:
+        big_visits = sum(1 for s in day.stops if s.category in _BIG_VISIT_CATEGORIES)
+        if big_visits > _MAX_BIG_VISITS_PER_DAY:
+            findings[(day.day, 0)] = {
+                "name": "(whole day)",
+                "problems": [f"{big_visits} big visits scheduled (cap {_MAX_BIG_VISITS_PER_DAY}) — consider splitting into two days"],
+                "deduction": 8,
+            }
+    return findings
+
+
 _VIDEO_COMPARE_SYSTEM = """You are a travel-itinerary QA reviewer for GetWay, a TikTok-to-itinerary travel platform.
 
 You'll get the creator's own narration transcript for a travel video, and the itinerary GetWay built from it (a flat list of stops: day, stop_number, name, category, on_screen_name).
 
-Task 1 — MISSING PLACES: does the transcript clearly name a specific real place (a restaurant, bar, cafe, shop, attraction — not a generic category) that ISN'T already one of the stops below? Match loosely — "Mary Microforno" and "Mary's Micro Bar" are the same place, don't flag it as missing. Only flag a place specific enough that someone could search for it by name; never flag a vague mention ("grabbed a coffee somewhere", "a cute little shop").
+Task 1 — MISSING PLACES: does the transcript clearly name a specific real place (a restaurant, bar, cafe, shop, attraction — not a generic category) that ISN'T already one of the stops below? Match loosely — "Mary Microforno" and "Mary's Micro Bar" are the same place, don't flag it as missing. Only flag a place specific enough that someone could search for it by name; never flag a vague mention ("grabbed a coffee somewhere", "a cute little shop"). For each missing place, also give place_type_hint (what KIND of place it is, in 1-3 words — "micro bar and bakery", "rooftop bar", "gelato shop" — whatever the transcript's own wording suggests) and area_hint (the neighbourhood/district/area it's in, ONLY if the transcript or on-screen text actually names one — otherwise leave it "") — these help a human searching Google Maps find the RIGHT branch of a place, not a same-named one elsewhere in the city.
 
 Task 2 — DAY ORDER: for each day, does anything in the stop order clearly not make sense for a real day out — e.g. a bar/rooftop/nightlife stop scheduled before a daytime sightseeing stop? Only flag a CLEAR mismatch; most days have no issue here — leave it out rather than guess.
 
 Reply with ONLY a JSON object, no preamble, no markdown fences:
 {
-  "missing_places": [{"name": "...", "reason": "one short sentence in English quoting or paraphrasing what the transcript said"}],
+  "missing_places": [{"name": "...", "reason": "one short sentence in English quoting or paraphrasing what the transcript said", "place_type_hint": "...", "area_hint": "..."}],
   "order_problems": [{"day": 1, "note": "one short sentence in English"}]
 }
 
@@ -278,7 +304,12 @@ def _haiku_video_compare_findings(itinerary: Itinerary, transcript_text: str) ->
         result = json.loads(raw)
 
         missing_places = [
-            {"name": m["name"], "reason": m.get("reason", "")}
+            {
+                "name": m["name"],
+                "reason": m.get("reason", ""),
+                "place_type_hint": m.get("place_type_hint", "") or "",
+                "area_hint": m.get("area_hint", "") or "",
+            }
             for m in result.get("missing_places", [])
             if m.get("name")
         ]
@@ -348,6 +379,18 @@ def _deterministic_stop_findings(itinerary: Itinerary) -> dict:
             if _is_placeholder_photo(stop.photo_url):
                 problems.append("missing photo")
                 deduction += 5
+
+            # Dec 23 2026 (Gerry: "don't let a wrong place like 'Mary Rome
+            # Apartment' slip in silently") — places.py flags a stop
+            # whose Places match never plausibly matched its own name
+            # (Google's raw-fallback kicked in) — see Stop.match_uncertain's
+            # docstring. Weighted above "missing photo" but below "invalid
+            # coordinates": a believable-but-possibly-wrong business is a
+            # bigger real-world risk than a cosmetic gap.
+            if getattr(stop, "match_uncertain", False):
+                google_name = getattr(stop, "matched_google_name", "") or "an unconfirmed result"
+                problems.append(f"uncertain match — check this place (Google returned '{google_name}')")
+                deduction += 12
 
             if problems:
                 findings[(day.day, i)] = {
@@ -435,7 +478,7 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
           "status": str,         # "good" | "needs_attention" | "poor"
           "issues": [str, ...],
           "suggestions": [str, ...],
-          "missing_places": [{"name": str, "reason": str}, ...],
+          "missing_places": [{"name": str, "reason": str, "place_type_hint": str, "area_hint": str}, ...],
           "cost_usd": float,
         }
 
@@ -469,6 +512,7 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
         det_findings = _deterministic_stop_findings(itinerary)
         day_distance_findings = _day_distance_findings(itinerary)
         single_stop_findings = _single_stop_day_findings(itinerary)
+        overloaded_day_findings = _overloaded_day_findings(itinerary)
         centroid_findings = _centroid_outlier_findings(itinerary)
         haiku_findings, cost_usd = _haiku_stop_findings(itinerary)
         missing_places, order_problems, compare_cost_usd = _haiku_video_compare_findings(itinerary, transcript_text)
@@ -485,6 +529,8 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
         for key, entry in day_distance_findings.items():
             merged[key] = dict(entry)
         for key, entry in single_stop_findings.items():
+            merged[key] = dict(entry)
+        for key, entry in overloaded_day_findings.items():
             merged[key] = dict(entry)
         for key, entry in centroid_findings.items():
             if key in merged:

@@ -62,7 +62,7 @@ from ai_analyzer import (
     analyse_frames, generate_vibe_match, generate_travel_tips,
     generate_trip_summary, generate_month_calendar, generate_grounded_descriptions,
     _booking_affiliate_url, _expedia_affiliate_url, _hotel_checkin_checkout_for_nights,
-    dedupe_landmark_stops, drop_unresolved_generic_stops, _getyourguide_affiliate_url,
+    dedupe_landmark_stops, drop_unresolved_generic_stops, enforce_day_pacing_cap, _getyourguide_affiliate_url,
     _violates_seasonal_facts, _CALENDAR_MONTHS,
 )
 from quality_check import ai_quality_check
@@ -466,6 +466,20 @@ def _run_generation_pipeline(
                 print(f"[Dedup] Removed {dropped} duplicate sight stop(s)")
         except Exception as e:
             print(f"[Dedup] Failed (non-fatal): {e}")
+
+        # Dec 23 2026 (Gerry route-quality pass) — the day-grouping
+        # prompt's "~3 big visits a day" rule isn't reliable on its own
+        # (same video produced a well-paced run and a 6-stop single-day
+        # run back to back) — enforce it in code instead of just hoping.
+        # Runs before Places enrichment so a freshly-split day gets its
+        # own anchor/re-clustering, not one shared with stops that just
+        # moved off it.
+        try:
+            splits_made = enforce_day_pacing_cap(itinerary)
+            if splits_made:
+                print(f"[Pacing] Split {splits_made} overloaded day(s) to respect the ~3-big-visit cap")
+        except Exception as e:
+            print(f"[Pacing] enforce_day_pacing_cap failed (non-fatal): {e}")
 
         # ── Layer 7a: reject "can't identify a destination" results ─────────────
         # ai_analyzer's system prompt tells the model to output the literal
@@ -3286,6 +3300,17 @@ def admin_search_place(name: str, destination: str):
     error.
     """
     return places_module.search_place_for_admin(name, destination)
+
+
+@app.get("/admin/search-place-candidates", dependencies=[Depends(verify_admin_secret)])
+def admin_search_place_candidates(name: str, destination: str, context_hint: str = ""):
+    """
+    Dec 23 2026 (Gerry) — backs the AI Check's missing-places "Add"
+    button: see places.search_place_candidates_for_admin's docstring.
+    Returns up to 3 full candidates (not auto-picked) for the admin to
+    choose from, instead of search_place_for_admin's single auto-pick.
+    """
+    return {"candidates": places_module.search_place_candidates_for_admin(name, destination, context_hint)}
 
 
 @app.delete("/admin/route/{video_id}", dependencies=[Depends(verify_admin_secret)])

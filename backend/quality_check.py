@@ -203,27 +203,36 @@ def _centroid_outlier_findings(itinerary: Itinerary) -> dict:
 
 
 _BIG_VISIT_CATEGORIES = {"sight", "activity", "beach", "village"}  # mirrors ai_analyzer._BIG_VISIT_CATEGORIES
-_MAX_BIG_VISITS_PER_DAY = 3  # mirrors ai_analyzer._MAX_BIG_VISITS_PER_DAY
+_MAX_BIG_VISITS_PER_DAY = 2  # mirrors ai_analyzer._MAX_BIG_VISITS_PER_DAY (round 2, Gerry: tightened from 3)
+_MAX_STOPS_PER_DAY = 5  # mirrors ai_analyzer._MAX_STOPS_PER_DAY (round 2, new independent cap)
 
 
 def _overloaded_day_findings(itinerary: Itinerary) -> dict:
     """
-    Dec 23 2026 (Gerry route-quality pass) — flags a day with MORE than
-    _MAX_BIG_VISITS_PER_DAY big visits (sight/activity/beach/village).
-    ai_analyzer.enforce_day_pacing_cap already splits this
-    deterministically for every route generated from now on, so this
-    should rarely fire for one of those — it's mainly a safety net for a
-    route generated before Dec 23 2026, or one a manual admin edit
-    (adding 2 more sights to an already-full day) re-overloaded.
+    Dec 23 2026 (Gerry route-quality pass, tightened round 2) — flags a
+    day with MORE than _MAX_BIG_VISITS_PER_DAY big visits
+    (sight/activity/beach/village) OR more than _MAX_STOPS_PER_DAY stops
+    total, whichever applies (a day can be within one cap and still over
+    the other — e.g. 2 big visits + 4 bars is fine on the big-visit cap
+    alone but over the total-stop one). ai_analyzer.enforce_day_pacing_cap
+    already splits this deterministically for every route generated from
+    now on, so this should rarely fire for one of those — it's mainly a
+    safety net for a route generated before Dec 23 2026, or one a manual
+    admin edit (adding more stops to an already-full day) re-overloaded.
     """
     findings: dict = {}
     for day in itinerary.days:
         big_visits = sum(1 for s in day.stops if s.category in _BIG_VISIT_CATEGORIES)
+        problems = []
         if big_visits > _MAX_BIG_VISITS_PER_DAY:
+            problems.append(f"{big_visits} big visits scheduled (cap {_MAX_BIG_VISITS_PER_DAY}) — consider splitting into two days")
+        if len(day.stops) > _MAX_STOPS_PER_DAY:
+            problems.append(f"{len(day.stops)} stops scheduled (cap {_MAX_STOPS_PER_DAY}) — consider splitting into two days")
+        if problems:
             findings[(day.day, 0)] = {
                 "name": "(whole day)",
-                "problems": [f"{big_visits} big visits scheduled (cap {_MAX_BIG_VISITS_PER_DAY}) — consider splitting into two days"],
-                "deduction": 8,
+                "problems": problems,
+                "deduction": 8 * len(problems),
             }
     return findings
 

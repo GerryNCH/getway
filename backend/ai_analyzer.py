@@ -559,41 +559,77 @@ def dedupe_landmark_stops(itinerary: Itinerary) -> int:
 # opposed to a quick food/bar stop woven in between them (never counted
 # toward the cap) or the hotel (not a daily activity).
 _BIG_VISIT_CATEGORIES = {"sight", "activity", "beach", "village"}
-_MAX_BIG_VISITS_PER_DAY = 3
+# Dec 23 2026 round 2 (Gerry: the @skyytje Rome video STILL came back as
+# a single 6-stop day) — tightened from 3 to 2 big visits, and added a
+# second, independent cap on TOTAL stops regardless of category mix (2
+# big visits + 4 bars is still too packed a day, even though it's within
+# the big-visit cap alone).
+_MAX_BIG_VISITS_PER_DAY = 2
+_MAX_STOPS_PER_DAY = 5
+# Dec 23 2026 round 2 (Gerry: "барове и рууфтопи в края на деня") — a
+# "food" stop matching one of these (by name or description) is nightlife
+# rather than a meal, and gets moved to the END of its day regardless of
+# where the AI originally placed it. Deliberately keyword-based, not a
+# new AI-written field: category=food doesn't distinguish a bar from a
+# sit-down restaurant, and place_type (Google's own classification) isn't
+# known yet at this point in the pipeline — enrich_itinerary_with_photos
+# (Places) runs AFTER this.
+_BAR_NIGHTLIFE_KEYWORDS = ("bar", "rooftop", "pub", "club", "lounge", "speakeasy", "cocktail", "aperitivo", "wine bar")
+
+
+def _is_bar_or_nightlife_stop(stop) -> bool:
+    if stop.category != "food":
+        return False
+    text = f"{stop.name} {getattr(stop, 'description', '') or ''}".lower()
+    return any(kw in text for kw in _BAR_NIGHTLIFE_KEYWORDS)
 
 
 def enforce_day_pacing_cap(itinerary: Itinerary) -> int:
     """
     Dec 23 2026 (Gerry route-quality pass): the day-grouping prompt
-    already tells the AI to cap ~3 big visits a day (see analyse_frames'
-    system prompt) — confirmed live that the prompt ALONE isn't reliable
-    (the exact same @skyytje Rome video produced 2 well-paced days on one
-    generation and a single 6-stop day — 3 big visits + 3 bars — on the
-    next "Generate again"), so this enforces the cap deterministically
+    already tells the AI to cap big visits a day (see analyse_frames'
+    system prompt) — confirmed live twice over that the prompt ALONE
+    isn't reliable (the exact same @skyytje Rome video produced a
+    well-paced run once and a single 6-stop day — 3 big visits + 3 bars —
+    on "Generate again"; STILL came back as one overloaded day even after
+    this function's first version, which is why the caps below are
+    tighter than round 1's), so this enforces pacing deterministically
     after the fact instead of just hoping the model follows it.
 
-    Walks each day's stops in order and starts a new "block" at every
-    big-visit stop, so each big visit keeps the food/bar stops that were
-    scheduled right after it — the same grouping Gerry's own rule
-    describes ("кафенета, барове и ресторанти се добавят между тях").
-    Any stop before the first big visit of the day (e.g. a hotel) stays
-    attached to the first block, never split off on its own.
+    Two things happen to every day, in order:
 
-    Once a day has more than _MAX_BIG_VISITS_PER_DAY big-visit blocks,
-    everything from the (_MAX_BIG_VISITS_PER_DAY + 1)-th block onward
-    moves to a brand-new day inserted immediately after the original —
-    labelled generically ("{label} (cont.)") since there's no AI-written
-    title for a day that didn't exist a moment ago; Gerry (or the admin
-    panel's own day-label field) can rename it. The new day is re-checked
-    against the same cap too, in case a single day was wildly overloaded
-    (7+ big visits) and needs more than one split.
+    1. Reordering — any food stop that reads as a bar/rooftop/nightlife
+       spot (see _is_bar_or_nightlife_stop) moves to the END of the day,
+       stable (everything else keeps its original relative order). This
+       alone satisfies Gerry's "bars at the end" rule even for a day that
+       doesn't need splitting at all.
+
+    2. Splitting — walks the REORDERED stops and starts a new "block" at
+       every big-visit stop, so each big visit keeps the (non-bar) stops
+       that were scheduled right after it. Anything before the first big
+       visit (e.g. a hotel) is a preamble that always stays on the first
+       resulting day. Blocks are kept on the day one at a time until
+       adding the next one would push it over EITHER cap
+       (_MAX_BIG_VISITS_PER_DAY or _MAX_STOPS_PER_DAY) — whichever hits
+       first — with the first block always kept regardless of its own
+       size, so a single oversized block can't loop forever. Everything
+       from there moves to a brand-new day inserted immediately after,
+       labelled generically ("{label} (cont.)") since there's no
+       AI-written title for a day that didn't exist a moment ago; Gerry
+       (or the admin panel's own day-label field) can rename it. The new
+       day is re-checked against both caps too, in case a single day was
+       wildly overloaded and needs more than one split. A day with NO big
+       visits at all (e.g. all food/bar stops) that's still over
+       _MAX_STOPS_PER_DAY is split by plain count instead, since there's
+       no big-visit stop to anchor a block on.
 
     Renumbers every day sequentially afterward and keeps itinerary.duration
     in sync — same convention as drop_unresolved_generic_stops above.
 
     Mutates itinerary.days in place and returns how many NEW days were
     inserted this way (0 = nothing to do — every day was already within
-    the cap).
+    both caps; a day can still have been reordered for bars-at-the-end
+    even when this returns 0).
     """
     queue = deque(itinerary.days)
     new_days: list[DayPlan] = []
@@ -601,6 +637,18 @@ def enforce_day_pacing_cap(itinerary: Itinerary) -> int:
 
     while queue:
         day = queue.popleft()
+
+        # Bars/rooftops to the end first — independent of whether this
+        # day needs splitting at all.
+        bars = [s for s in day.stops if _is_bar_or_nightlife_stop(s)]
+        if bars:
+            day.stops = [s for s in day.stops if not _is_bar_or_nightlife_stop(s)] + bars
+
+        big_visits = sum(1 for s in day.stops if s.category in _BIG_VISIT_CATEGORIES)
+        if big_visits <= _MAX_BIG_VISITS_PER_DAY and len(day.stops) <= _MAX_STOPS_PER_DAY:
+            new_days.append(day)
+            continue
+
         blocks: list[list] = []
         preamble: list = []
         for stop in day.stops:
@@ -611,21 +659,46 @@ def enforce_day_pacing_cap(itinerary: Itinerary) -> int:
             else:
                 preamble.append(stop)
 
-        if len(blocks) <= _MAX_BIG_VISITS_PER_DAY:
+        if not blocks:
+            # Over the total-stop cap with no big visits to anchor a
+            # block on (e.g. an all-bars day) — split by plain count.
+            kept = day.stops[:_MAX_STOPS_PER_DAY]
+            overflow_stops = day.stops[_MAX_STOPS_PER_DAY:]
+            day.stops = kept
+            new_days.append(day)
+            print(f"[Pacing] Day {day.day} had {len(overflow_stops) + len(kept)} stops, no big visits "
+                  f"(cap {_MAX_STOPS_PER_DAY}) — moving {len(overflow_stops)} to a new day")
+            overflow_day = DayPlan(day=0, label=f"{day.label} (cont.)", stops=overflow_stops)
+            splits_made += 1
+            queue.appendleft(overflow_day)
+            continue
+
+        kept_blocks: list[list] = []
+        kept_count = len(preamble)
+        for block in blocks:
+            if kept_blocks:  # the very first block is always kept, however large, so progress is guaranteed
+                if len(kept_blocks) + 1 > _MAX_BIG_VISITS_PER_DAY or kept_count + len(block) > _MAX_STOPS_PER_DAY:
+                    break
+            kept_blocks.append(block)
+            kept_count += len(block)
+
+        if len(kept_blocks) == len(blocks):
+            # Reordering bars to the end above was already enough to fit
+            # both caps after all.
             new_days.append(day)
             continue
 
-        kept_blocks = blocks[:_MAX_BIG_VISITS_PER_DAY]
-        overflow_blocks = blocks[_MAX_BIG_VISITS_PER_DAY:]
+        overflow_blocks = blocks[len(kept_blocks):]
         day.stops = preamble + [s for block in kept_blocks for s in block]
         new_days.append(day)
 
         overflow_stops = [s for block in overflow_blocks for s in block]
-        print(f"[Pacing] Day {day.day} had {len(blocks)} big visits (cap {_MAX_BIG_VISITS_PER_DAY}) — "
-              f"moving {len(overflow_blocks)} of them ({len(overflow_stops)} stop(s)) to a new day")
+        print(f"[Pacing] Day {day.day} had {len(blocks)} big visits / {len(preamble) + sum(len(b) for b in blocks)} stops "
+              f"(caps {_MAX_BIG_VISITS_PER_DAY}/{_MAX_STOPS_PER_DAY}) — "
+              f"moving {len(overflow_blocks)} visit(s), {len(overflow_stops)} stop(s) to a new day")
         overflow_day = DayPlan(day=0, label=f"{day.label} (cont.)", stops=overflow_stops)
         splits_made += 1
-        queue.appendleft(overflow_day)  # re-check it too, in case it STILL exceeds the cap
+        queue.appendleft(overflow_day)  # re-check it too, in case it STILL exceeds either cap
 
     if splits_made:
         for i, day in enumerate(new_days):

@@ -76,6 +76,7 @@
   .stop-row-remove-quick { flex: 0 0 auto; border: none; background: none; cursor: pointer; color: #D1D5DB; padding: 3px; border-radius: 6px; }
   .stop-row-remove-quick:hover { color: #DC2626; background: #FEE2E2; }
   .stop-row-remove-quick svg { width: 13px; height: 13px; }
+  .stop-day-move-select { flex: 0 0 auto; font-size: 11px; padding: 3px 4px; border-radius: 6px; border: 1px solid #E5E7EB; background: #fff; color: #4B5563; max-width: 92px; }
   .stop-row-chevron { flex: 0 0 auto; color: #9CA3AF; font-size: 10px; transition: transform .15s ease; }
   .stop-row.is-open .stop-row-chevron { transform: rotate(180deg); }
   .stop-row-details { padding: 0 14px 14px; border-top: 1px solid #EEF0F3; }
@@ -669,29 +670,50 @@ async function doBulk(listType, action) {
 // buttons (Approve, Hide, Make public, Make private). Reject stays its
 // own button next to it — a distinct soft-delete action, not a
 // visibility level (see models.VisibilityIn / main.admin_set_visibility).
+// Dec 23 2026 round 4 (Gerry: "редакторът още е сложен — ясни имена и
+// едно изречение под тях") — replaced the plain 3-option <select> (which
+// could only show the CURRENT choice's bare label, no explanation) with
+// 3 always-visible cards: icon + clear name + one-sentence description
+// each, the active one highlighted. Clicking a different one calls the
+// exact same /admin/set-visibility endpoint as before.
+const VISIBILITY_OPTIONS = [
+  { value: "draft", icon: "🔒", label: "Скрит", desc: "никой не го вижда" },
+  { value: "link_only", icon: "🔗", label: "За създател", desc: "вижда го само който има линка" },
+  { value: "published", icon: "🌍", label: "В сайта", desc: "всички го виждат" },
+];
+
 function buildVisibilityControl(item) {
   const wrap = document.createElement("div");
-  wrap.className = "flex-1 min-w-[160px]";
-  const current = item.status === "pending" ? "draft" : (item.is_private ? "link_only" : "published");
-  const select = document.createElement("select");
-  select.className = "visibility-select w-full";
-  select.innerHTML = `
-    <option value="draft" ${current === "draft" ? "selected" : ""}>Чернова</option>
-    <option value="link_only" ${current === "link_only" ? "selected" : ""}>Само с линк</option>
-    <option value="published" ${current === "published" ? "selected" : ""}>Публикуван</option>
-  `;
-  select.addEventListener("change", async () => {
-    select.disabled = true;
-    try {
-      await apiPost(`/admin/set-visibility/${encodeURIComponent(item.video_id)}`, { state: select.value });
-      loadTab(ACTIVE_TAB);
-    } catch (e) {
-      alert("Error: " + e.message);
-      select.value = current;
-      select.disabled = false;
-    }
-  });
-  wrap.appendChild(select);
+  wrap.className = "visibility-control flex-1 min-w-[280px] flex flex-col sm:flex-row gap-1.5";
+
+  function render() {
+    const current = item.status === "pending" ? "draft" : (item.is_private ? "link_only" : "published");
+    wrap.innerHTML = "";
+    VISIBILITY_OPTIONS.forEach((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = opt.value === current;
+      btn.className = `visibility-option-btn flex-1 text-left rounded-xl border px-2.5 py-1.5 ${isActive ? "border-violet-400 bg-violet-50" : "border-gray-200 bg-white hover:bg-gray-50"}`;
+      btn.innerHTML = `
+        <div class="text-xs font-semibold leading-tight">${opt.icon} ${opt.label}</div>
+        <div class="text-[11px] text-gray-400 leading-tight">${opt.desc}</div>
+      `;
+      if (!isActive) {
+        btn.addEventListener("click", async () => {
+          wrap.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+          try {
+            await apiPost(`/admin/set-visibility/${encodeURIComponent(item.video_id)}`, { state: opt.value });
+            loadTab(ACTIVE_TAB);
+          } catch (e) {
+            alert("Error: " + e.message);
+            wrap.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+          }
+        });
+      }
+      wrap.appendChild(btn);
+    });
+  }
+  render();
   return wrap;
 }
 
@@ -1680,10 +1702,46 @@ function buildStopRow(videoId, stop) {
     <span class="stop-warn-icon ${_stopHasWarning(stop) ? "" : "hidden"}" title="${escapeHtml(_stopWarningReason(stop))}">⚠️</span>
     <span class="stop-row-name ${hasName ? "" : "is-untitled"}">${hasName ? escapeHtml(stop.name) : "(untitled stop)"}</span>
     <span class="stop-row-area">${escapeHtml(stop.area_label || "")}</span>
+    <select class="stop-day-move-select" title="Премести в друг ден">
+      ${DATA[videoId].days.map((d, di) => `<option value="${di}" ${loc0 && loc0.dayIdx === di ? "selected" : ""}>Ден ${d.day}</option>`).join("")}
+      <option value="new">+ Нов ден</option>
+    </select>
     <button type="button" class="stop-row-remove-quick" title="Remove">${xIconSvg()}</button>
     <span class="stop-row-chevron">▾</span>
   `;
   row.appendChild(collapsed);
+
+  // Dec 23 2026 round 4 (Gerry: drag-and-drop between days doesn't work
+  // for her in Chrome/Mac — the dropdown is now the RELIABLE primary way
+  // to move a stop to a different day; drag is left in place for anyone
+  // it does work for, but nothing here depends on it anymore). Always
+  // appends to the END of the destination day — matches how a dragged
+  // stop lands today (_dropIndexForY), and she can reorder within the
+  // day afterward with the ↑↓ arrows.
+  const dayMoveSelect = collapsed.querySelector(".stop-day-move-select");
+  dayMoveSelect.addEventListener("click", (e) => e.stopPropagation());
+  dayMoveSelect.addEventListener("change", (e) => {
+    e.stopPropagation();
+    const val = e.target.value;
+    const daysWrapEl = row.closest(".days-wrap");
+    if (!daysWrapEl) return;
+    const loc = _locateStop(videoId, stop);
+    if (!loc) return;
+
+    let destDayIdx;
+    if (val === "new") {
+      const days = DATA[videoId].days;
+      days.push({ day: days.length + 1, label: `Day ${days.length + 1}`, stops: [] });
+      _renumberDays(videoId);
+      destDayIdx = DATA[videoId].days.length - 1;
+      _rebuildDaysWrap(videoId, daysWrapEl);  // materialize the new day's block before moving into it
+    } else {
+      destDayIdx = Number(val);
+      if (destDayIdx === loc.dayIdx) return;  // already there — nothing to do
+    }
+    const destStops = DATA[videoId].days[destDayIdx].stops;
+    _moveStopTo(videoId, stop, destDayIdx, destStops.length, daysWrapEl);
+  });
 
   const details = document.createElement("div");
   details.className = "stop-row-details hidden";

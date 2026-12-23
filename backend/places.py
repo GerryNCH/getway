@@ -527,20 +527,43 @@ def search_hotels_near(lat: float, lng: float, city: str, radius_meters: int = 4
     return []
 
 
-def _names_plausibly_match(query_name: str, candidate_name: str) -> bool:
+def _names_plausibly_match(query_name: str, candidate_name: str, city: str = "") -> bool:
     """
     Loose check that a Places search result is actually the place we asked
     for, not just whatever Google's text search happened to rank first.
     Word-overlap based (not exact match) since displayName often differs
     slightly in wording/punctuation from how the AI wrote the stop name.
+
+    Dec 23 2026 fix (Gerry: two real false positives from the Dec 23
+    "uncertain match" flag — "Villa Medici" vs Google's own "Villa
+    Medici, Rome", and "Settimo Rooftop Bar" vs Google's own "SETTIMO
+    PANORAMIC FLAVOURS OF ROME"): two changes. (1) `city`, when given, is
+    stripped from BOTH word sets before comparing, so it can't inflate or
+    deflate the ratio just for appearing in one name and not the other —
+    optional and defaults to "" (old behavior) since most callers already
+    hand this a comma-stripped query_core that never had the city in it
+    anyway. (2) A SINGLE sufficiently distinctive shared word (6+
+    letters, so unlikely to be a generic filler word) is now enough on
+    its own, regardless of the overall ratio — "Settimo" alone matching
+    is exactly this case: Google's official listing is a much longer,
+    marketing-style name for the same small bar, so requiring a high
+    ratio of ALL words to overlap was too strict for a real match that's
+    genuinely just a shorter or longer phrasing of the same name. Still
+    falls through to the plain ratio check below for two names that only
+    share short/generic words — that's still the real "probably a
+    different place" signal (see the "Mary" / "Mary Rome Apartment" case
+    this whole check exists to catch).
     """
     strip = lambda s: re.sub(r"[^\w\s]", " ", s.lower())
     stopwords = {"the", "a", "an", "of", "at", "in", "and", "cafe", "restaurant"}
-    q_words = {w for w in strip(query_name).split() if len(w) > 2 and w not in stopwords}
-    c_words = {w for w in strip(candidate_name).split() if len(w) > 2 and w not in stopwords}
+    city_words = {w for w in strip(city).split() if len(w) > 2} if city else set()
+    q_words = {w for w in strip(query_name).split() if len(w) > 2 and w not in stopwords and w not in city_words}
+    c_words = {w for w in strip(candidate_name).split() if len(w) > 2 and w not in stopwords and w not in city_words}
     if not q_words:
         return True
     overlap = q_words & c_words
+    if any(len(w) >= 6 for w in overlap):
+        return True
     return len(overlap) / len(q_words) >= 0.4
 
 
@@ -626,7 +649,7 @@ def search_place_for_admin(name: str, destination: str) -> dict:
     # editor's "+ Add stop" quick search types a name and gets ONE result
     # back, no picker) — same risk class as fresh generation, flagged the
     # same way.
-    uncertain_match = _is_uncertain_match(best, query_core)
+    uncertain_match = _is_uncertain_match(best, query_core, city=city)
 
     return {
         "found": True,
@@ -1095,7 +1118,7 @@ def _pick_closest_match(candidates: list[dict], query_core: str, anchor: tuple[f
     return best_place
 
 
-def _is_uncertain_match(place: dict | None, query_core: str) -> bool:
+def _is_uncertain_match(place: dict | None, query_core: str, city: str = "") -> bool:
     """
     Dec 23 2026 (Gerry: "mark a fallback-resolved stop as uncertain, don't
     let a wrong place like 'Mary Rome Apartment' slip in silently") — True
@@ -1107,6 +1130,11 @@ def _is_uncertain_match(place: dict | None, query_core: str) -> bool:
     result was used anyway rather than dropping the stop's coordinates
     entirely).
 
+    `city` (round 2, Gerry: false positives — "Villa Medici" vs Google's
+    "Villa Medici, Rome") is passed through to _names_plausibly_match so
+    the destination city can't skew the comparison either way — every
+    call site here already has it in scope.
+
     Recomputed post-hoc here instead of threading a bool through every
     _search_candidates_for_query call site (there are several, most of
     which don't attach this to a Stop at all) — cheap (same
@@ -1116,7 +1144,7 @@ def _is_uncertain_match(place: dict | None, query_core: str) -> bool:
     if not place:
         return False
     display_name = (place.get("displayName") or {}).get("text", "")
-    return not _names_plausibly_match(query_core, display_name)
+    return not _names_plausibly_match(query_core, display_name, city=city)
 
 
 def _location_from_place(place: dict) -> tuple[float, float] | None:
@@ -2341,7 +2369,7 @@ def enrich_itinerary_with_photos(itinerary) -> None:
                 # raw-fallback and _is_uncertain_match's docstrings.
                 if winning_candidates:
                     picked_place = _pick_closest_match(winning_candidates, winning_core, winning_anchor)
-                    stop.match_uncertain = _is_uncertain_match(picked_place, winning_core)
+                    stop.match_uncertain = _is_uncertain_match(picked_place, winning_core, city=city)
                     if stop.match_uncertain:
                         stop.matched_google_name = (picked_place.get("displayName", {}) or {}).get("text", "") if picked_place else ""
                         print(f"[Places] '{winning_core}' — uncertain match, Google returned '{stop.matched_google_name}' (flagged for admin review)")
@@ -2569,7 +2597,7 @@ def backfill_stop_facts(itinerary) -> int:
             # generation) — flag it the same way enrich_itinerary_with_photos
             # does. Free, no extra Places call.
             picked_place = _pick_closest_match(candidates, query_core, day_anchor)
-            stop.match_uncertain = _is_uncertain_match(picked_place, query_core)
+            stop.match_uncertain = _is_uncertain_match(picked_place, query_core, city=city)
             if stop.match_uncertain:
                 stop.matched_google_name = (picked_place.get("displayName", {}) or {}).get("text", "") if picked_place else ""
                 print(f"[Backfill] '{query_core}' — uncertain match, Google returned '{stop.matched_google_name}' (flagged for admin review)")

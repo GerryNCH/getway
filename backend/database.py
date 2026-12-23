@@ -408,6 +408,21 @@ def init_db() -> None:
             # panel — see set_creator_joined / POST
             # /admin/set-creator-joined below.
             conn.execute("ALTER TABLE itineraries ADD COLUMN creator_joined INTEGER DEFAULT 0")
+        if "transcript_text" not in existing_cols:
+            # Dec 23 2026 (Gerry, "AI Check comparing route to video"): the
+            # raw creator-narration transcript used at generation time —
+            # already fetched for free (TikTok ASR captions, or the OpenAI
+            # fallback when TikTok withholds them; see main.py's /extract),
+            # just never kept past that one request before now. Saved so a
+            # LATER admin check (quality_check.ai_quality_check's
+            # transcript_text param) can independently re-read it and catch
+            # a place the original generation call noticed but didn't add
+            # as a stop — re-reading the transcript itself, not trusting
+            # that same call's own "what I dropped" list, since a place it
+            # never recognized at all wouldn't be on that list either.
+            # Existing rows start empty (nothing was kept for them) — only
+            # a future "Generate again" backfills this for an old route.
+            conn.execute("ALTER TABLE itineraries ADD COLUMN transcript_text TEXT DEFAULT ''")
 
         # Migration: stop_cache gained lat/lng (so a cache hit can restore
         # the stop's map pin, not just its photo — previously only a fresh
@@ -1370,6 +1385,34 @@ def save_quality_check(video_id: str, result: dict) -> bool:
             (json.dumps(result, ensure_ascii=False), video_id),
         )
     return cur.rowcount > 0
+
+
+def save_route_transcript(video_id: str, transcript_text: str) -> bool:
+    """
+    Dec 23 2026 — stores the raw creator-narration transcript used at
+    generation time (see the transcript_text migration above for why).
+    Called right after save_itinerary / save_regenerated_itinerary /
+    save_pending_regeneration in main.py, using the SAME transcript_text
+    already fetched for that generation — no extra network/API call.
+    A no-op write of "" is still worth doing (clears a stale transcript
+    from a previous attempt on a "Generate again" that found nothing this
+    time). Returns False if video_id doesn't exist.
+    """
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE itineraries SET transcript_text = ? WHERE video_id = ?",
+            (transcript_text or "", video_id),
+        )
+    return cur.rowcount > 0
+
+
+def get_route_transcript(video_id: str) -> str:
+    """Returns the stored transcript for a route, or '' if none (never generated, or predates this column)."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT transcript_text FROM itineraries WHERE video_id = ?", (video_id,)
+        ).fetchone()
+    return (row["transcript_text"] or "") if row else ""
 
 
 def save_destination_country(video_id: str, name: str, code: str) -> bool:

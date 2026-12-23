@@ -51,8 +51,36 @@
   }
   label.field-label { font-size: 11px; font-weight: 600; color: #9CA3AF; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; display: block; }
 
-  .stop-row { border: 1px solid #EEF0F3; border-radius: 14px; padding: 14px; margin-bottom: 10px; background: #FAFAFB; }
+  .stop-row { border: 1px solid #EEF0F3; border-radius: 14px; padding: 0; margin-bottom: 8px; background: #FAFAFB; overflow: hidden; }
+  .stop-row.dragging { opacity: .35; }
   .day-block { border-left: 3px solid #E9E3FB; padding-left: 16px; margin-bottom: 20px; }
+  .stops-wrap.drop-target-active { background: #F5F3FF; border-radius: 10px; outline: 2px dashed #C4B5FD; }
+
+  /* Dec 23 2026 (Gerry) — compact single-line stop row: drag handle +
+     up/down arrows + name + quarter + ⚠️ + quick remove + expand chevron.
+     Click the row to open full details; "More" inside those details
+     hides the rarely-touched fields (photo URL, transfer note, maps
+     override, tip) behind a second disclosure. */
+  .stop-row-collapsed { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; user-select: none; }
+  .stop-row-collapsed:hover { background: #F3F1FB; }
+  .drag-handle { cursor: grab; color: #C7CAD1; font-size: 14px; line-height: 1; flex: 0 0 auto; padding: 2px; touch-action: none; }
+  .drag-handle:active { cursor: grabbing; }
+  .stop-reorder-arrows { display: flex; flex-direction: column; flex: 0 0 auto; }
+  .stop-reorder-arrows button { border: none; background: none; cursor: pointer; color: #9CA3AF; font-size: 9px; line-height: 1; padding: 1px 3px; }
+  .stop-reorder-arrows button:hover:not(:disabled) { color: #6D28D9; }
+  .stop-reorder-arrows button:disabled { opacity: .25; cursor: not-allowed; }
+  .stop-warn-icon { flex: 0 0 auto; font-size: 13px; }
+  .stop-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; color: #1F2430; }
+  .stop-row-name.is-untitled { color: #B0B4BC; font-weight: 500; font-style: italic; }
+  .stop-row-area { flex: 0 0 auto; font-size: 11px; color: #9CA3AF; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stop-row-remove-quick { flex: 0 0 auto; border: none; background: none; cursor: pointer; color: #D1D5DB; padding: 3px; border-radius: 6px; }
+  .stop-row-remove-quick:hover { color: #DC2626; background: #FEE2E2; }
+  .stop-row-remove-quick svg { width: 13px; height: 13px; }
+  .stop-row-chevron { flex: 0 0 auto; color: #9CA3AF; font-size: 10px; transition: transform .15s ease; }
+  .stop-row.is-open .stop-row-chevron { transform: rotate(180deg); }
+  .stop-row-details { padding: 0 14px 14px; border-top: 1px solid #EEF0F3; }
+  .stop-more-toggle { border: none; background: none; cursor: pointer; color: #6D28D9; font-size: 12px; font-weight: 600; padding: 4px 0; }
+  .stop-more-panel { margin-top: 8px; padding-top: 10px; border-top: 1px dashed #E5E7EB; }
 
   .pill-btn { border-radius: 999px; font-size: 13px; font-weight: 600; padding: 8px 18px; border: none; cursor: pointer; display:inline-flex; align-items:center; gap:6px; }
   .pill-btn:disabled { opacity: .5; cursor: not-allowed; }
@@ -226,7 +254,14 @@ if (SECRET) tryLogin(SECRET);
 function apiUrl(path) { return `${API_BASE}${path}`; }
 function authHeaders(extra) { return Object.assign({ "X-Admin-Secret": SECRET }, extra || {}); }
 async function apiGet(path) { const r = await fetch(apiUrl(path), { headers: authHeaders() }); if (!r.ok) throw new Error(await r.text()); return r.json(); }
-async function apiPost(path) { const r = await fetch(apiUrl(path), { method: "POST", headers: authHeaders() }); if (!r.ok) throw new Error(await r.text()); return r.json(); }
+async function apiPost(path, body) {
+  const opts = body === undefined
+    ? { method: "POST", headers: authHeaders() }
+    : { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(body) };
+  const r = await fetch(apiUrl(path), opts);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
 async function apiPut(path, body) {
   const r = await fetch(apiUrl(path), { method: "PUT", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(body) });
   if (!r.ok) throw new Error(await r.text());
@@ -630,6 +665,36 @@ async function doBulk(listType, action) {
   loadTab(ACTIVE_TAB);
 }
 
+// Dec 23 2026 (Gerry) — one visibility select replacing 4 separate
+// buttons (Approve, Hide, Make public, Make private). Reject stays its
+// own button next to it — a distinct soft-delete action, not a
+// visibility level (see models.VisibilityIn / main.admin_set_visibility).
+function buildVisibilityControl(item) {
+  const wrap = document.createElement("div");
+  wrap.className = "flex-1 min-w-[160px]";
+  const current = item.status === "pending" ? "draft" : (item.is_private ? "link_only" : "published");
+  const select = document.createElement("select");
+  select.className = "visibility-select w-full";
+  select.innerHTML = `
+    <option value="draft" ${current === "draft" ? "selected" : ""}>Чернова</option>
+    <option value="link_only" ${current === "link_only" ? "selected" : ""}>Само с линк</option>
+    <option value="published" ${current === "published" ? "selected" : ""}>Публикуван</option>
+  `;
+  select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      await apiPost(`/admin/set-visibility/${encodeURIComponent(item.video_id)}`, { state: select.value });
+      loadTab(ACTIVE_TAB);
+    } catch (e) {
+      alert("Error: " + e.message);
+      select.value = current;
+      select.disabled = false;
+    }
+  });
+  wrap.appendChild(select);
+  return wrap;
+}
+
 function buildCard(item, listType) {
   const card = document.createElement("div");
   card.className = "bento-card p-6 mb-5";
@@ -685,8 +750,8 @@ function buildCard(item, listType) {
   const secondary = header.querySelector(".action-buttons-secondary");
 
   if (listType === "pending") {
-    primary.appendChild(makePillBtn("Approve", "pill-green flex-1 justify-center", () => doApprove(item.video_id), checkIconSvg()));
-    primary.appendChild(makePillBtn("Reject", "pill-red flex-1 justify-center", () => doReject(item.video_id), xIconSvg()));
+    primary.appendChild(buildVisibilityControl(item));
+    primary.appendChild(makePillBtn("Reject", "pill-red", () => doReject(item.video_id), xIconSvg()));
 
     secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
     if (item.url) {
@@ -697,7 +762,6 @@ function buildCard(item, listType) {
     if (item.url) {
       secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
     }
-    secondary.appendChild(makePillBtn(item.is_private ? "Make public" : "Make private", "pill-gray", () => doTogglePrivacy(item.video_id, item.is_private), lockIconSvg()));
     if (item.url) {
       // Gated on item.url (has a source video), not item.creator_handle —
       // a route like Vienna can have an EMPTY stored creator_handle but
@@ -708,6 +772,9 @@ function buildCard(item, listType) {
     }
     secondary.appendChild(makePillBtn("Clear cache", "pill-gray", () => doClearCache(item.video_id), refreshIconSvg()));
   } else {
+    primary.appendChild(buildVisibilityControl(item));
+    primary.appendChild(makePillBtn("Reject", "pill-red", () => doReject(item.video_id), xIconSvg()));
+
     secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
     if (item.url) {
       secondary.appendChild(makePillBtn("View clip", "pill-gray", () => window.open(item.url, "_blank"), playIconSvg()));
@@ -716,7 +783,6 @@ function buildCard(item, listType) {
     if (item.url) {
       secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
     }
-    secondary.appendChild(makePillBtn(item.is_private ? "Make public" : "Make private", "pill-gray", () => doTogglePrivacy(item.video_id, item.is_private), lockIconSvg()));
     if (item.url) {
       // Gated on item.url (has a source video), not item.creator_handle —
       // a route like Vienna can have an EMPTY stored creator_handle but
@@ -725,7 +791,6 @@ function buildCard(item, listType) {
       // the toggle must stay available for those too.
       secondary.appendChild(makePillBtn(item.creator_joined ? "Creator joined ✓" : "Mark creator joined", "pill-gray", () => doToggleCreatorJoined(item.video_id, item.creator_joined)));
     }
-    secondary.appendChild(makePillBtn("Hide", "pill-gray", () => doHide(item.video_id), eyeOffIconSvg()));
     secondary.appendChild(makePillBtn("Clear cache", "pill-red solid", () => doClearCache(item.video_id), refreshIconSvg()));
   }
 
@@ -793,6 +858,48 @@ function qcStatusMeta(status) {
   return { emoji: "🔴", label: "Poor quality", badgeCls: "text-red-700 bg-red-100" };
 }
 
+// Dec 23 2026 (Gerry, "AI Check comparing route to video") — the "Fix"
+// action for a missing_places row: searches Google Places (reusing the
+// same admin-search endpoint the day blocks' own "Add stop" uses) and
+// appends the result to the LAST day — picked as a reasonable default
+// since the check doesn't know which day it belongs on; the admin can
+// then drag it to the right day with today's editor redesign. Falls
+// back to a blank-named stop on no match, same as the day blocks' own
+// add-stop flow. Returns true/false so the caller can decide whether to
+// remove the row from the findings list.
+async function addMissingPlaceAsStop(videoId, card, name) {
+  const days = DATA[videoId] && DATA[videoId].days;
+  if (!days || !days.length) {
+    alert("This route has no days to add a stop to.");
+    return false;
+  }
+  const dayIdx = days.length - 1;
+  try {
+    const result = await apiGet(`/admin/search-place?name=${encodeURIComponent(name)}&destination=${encodeURIComponent(DATA[videoId].destination)}`);
+    const stopData = result.found
+      ? {
+          name: result.name, category: "sight", description: "", tip: "",
+          photo_url: result.photo_url || "", photo_is_fallback: !result.photo_url,
+          is_specific_name: true, booking_url: "", expedia_url: "",
+          property_type: "", area_label: result.area_label || "", transfer_note: "",
+          maps_url_override: "", lat: result.lat, lng: result.lng,
+          place_type: result.place_type || "", address: result.address || "",
+          opening_hours_weekly: result.opening_hours_weekly || [],
+          rating: result.rating || 0, user_rating_count: result.user_rating_count || 0,
+          price_level: result.price_level || "", is_free: result.is_free || false,
+          is_likely_paid: result.is_likely_paid || false,
+        }
+      : { name, category: "sight", description: "", tip: "", photo_url: "", photo_is_fallback: false, is_specific_name: true, booking_url: "", expedia_url: "", property_type: "", area_label: "", transfer_note: "", maps_url_override: "" };
+    days[dayIdx].stops.push(stopData);
+    const block = card.querySelectorAll(".day-block")[dayIdx];
+    if (block) { _rebuildStopsWrap(videoId, dayIdx, block); refreshDayDistanceWarning(videoId, dayIdx, block); }
+    return true;
+  } catch (e) {
+    alert("Add failed: " + e.message);
+    return false;
+  }
+}
+
 function renderQualityCheck(card, result) {
   const meta = qcStatusMeta(result.status);
 
@@ -822,14 +929,55 @@ function renderQualityCheck(card, result) {
     ? ""
     : `<p class="text-sm text-gray-400">No issues — route looks ready.</p>`;
 
+  // Dec 23 2026 — places the video-compare Haiku call thinks are missing
+  // entirely (not yet a stop at all) — a different shape from `issues`
+  // (nothing existing to point at), so its own block + a "Fix" action.
+  // Empty whenever the route has no stored transcript yet (see
+  // database.get_route_transcript) — same as before this existed.
+  const missingPlaces = result.missing_places || [];
+  const missingHtml = missingPlaces.length
+    ? `<div class="mt-3">
+         <div class="text-[11px] uppercase tracking-wide text-gray-400 mb-1.5">🔍 Mentioned in the video, not a stop</div>
+         <div class="missing-places-list space-y-1.5">
+           ${missingPlaces.map((m, i) => `
+             <div class="missing-place-row flex items-center gap-2 text-sm bg-white border border-gray-200 rounded-lg px-3 py-2" data-idx="${i}">
+               <div class="flex-1 min-w-0">
+                 <div class="font-medium">${escapeHtml(m.name)}</div>
+                 ${m.reason ? `<div class="text-xs text-gray-400">${escapeHtml(m.reason)}</div>` : ""}
+               </div>
+               <button type="button" class="pill-btn pill-purple btn-interactive missing-place-add text-xs"><span>Add</span></button>
+               <button type="button" class="pill-btn pill-gray btn-interactive missing-place-dismiss text-xs"><span>Dismiss</span></button>
+             </div>
+           `).join("")}
+         </div>
+       </div>`
+    : "";
+
   panel.innerHTML = `
     <div class="flex items-center gap-2 mb-3">
       <span class="text-lg leading-none">${meta.emoji}</span>
       <span class="font-serif-display text-base">Score ${result.score}/100 — ${meta.label}</span>
     </div>
-    ${fixedHtml}${issuesHtml}${emptyHtml}
+    ${fixedHtml}${issuesHtml}${emptyHtml}${missingHtml}
   `;
   panel.classList.remove("hidden");
+
+  panel.querySelectorAll(".missing-place-row").forEach((row) => {
+    const place = missingPlaces[Number(row.dataset.idx)];
+    row.querySelector(".missing-place-dismiss").addEventListener("click", () => row.remove());
+    row.querySelector(".missing-place-add").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.querySelector("span").textContent = "Adding…";
+      const ok = await addMissingPlaceAsStop(card.dataset.video, card, place.name);
+      if (ok) {
+        row.remove();
+      } else {
+        btn.disabled = false;
+        btn.querySelector("span").textContent = "Add";
+      }
+    });
+  });
 }
 
 async function doAIQualityCheck(videoId, card) {
@@ -1134,6 +1282,72 @@ function refreshDayDistanceWarning(videoId, dayIdx, block) {
   }
 }
 
+// Dec 23 2026 (Gerry) — stop rows are keyed by OBJECT REFERENCE, never by
+// a captured array index: indices go stale the moment a stop is dragged,
+// arrow-moved, added or removed elsewhere, so every row action re-locates
+// itself fresh via indexOf(stop) right before it acts (same pattern the
+// old delete handler already used, now applied everywhere).
+function _locateStop(videoId, stopObj) {
+  const days = DATA[videoId].days;
+  for (let d = 0; d < days.length; d++) {
+    const idx = days[d].stops.indexOf(stopObj);
+    if (idx > -1) return { dayIdx: d, stopIdx: idx, stops: days[d].stops };
+  }
+  return null;
+}
+
+// Mirrors the server's deterministic quality-check criteria
+// (quality_check._deterministic_stop_findings) in plain client-side JS —
+// zero backend/Claude cost, same reasoning as _haversineKm above. Purely
+// a collapsed-row ⚠️ hint, not a judgment call.
+function _stopHasWarning(stop) {
+  if (stop.lat == null || stop.lng == null) return true;
+  if (stop.lat < -90 || stop.lat > 90 || stop.lng < -180 || stop.lng > 180) return true;
+  const photo = String(stop.photo_url || "").trim();
+  if (!photo || photo.includes("picsum.photos")) return true;
+  return false;
+}
+
+let _draggedStop = null; // { videoId, stop } — the one stop-row currently mid-drag
+
+function _dropIndexForY(container, y) {
+  const rows = [...container.querySelectorAll(":scope > .stop-row:not(.dragging)")];
+  for (let i = 0; i < rows.length; i++) {
+    const rect = rows[i].getBoundingClientRect();
+    if (y < rect.top + rect.height / 2) return i;
+  }
+  return rows.length;
+}
+
+function _rebuildStopsWrap(videoId, dayIdx, block) {
+  const stopsWrap = block.querySelector(".stops-wrap");
+  stopsWrap.innerHTML = "";
+  DATA[videoId].days[dayIdx].stops.forEach((s) => stopsWrap.appendChild(buildStopRow(videoId, s)));
+}
+
+function _rebuildDayInContainer(videoId, dayIdx, container) {
+  if (!container) return;
+  const block = container.querySelector(`.day-block[data-day="${dayIdx}"]`);
+  if (!block) return;
+  _rebuildStopsWrap(videoId, dayIdx, block);
+  refreshDayDistanceWarning(videoId, dayIdx, block);
+}
+
+// Moves `stopObj` to index `destIndex` of day `destDayIdx` (same day or a
+// different one) — `destIndex` already excludes the dragged stop itself
+// (see _dropIndexForY), so no index-shift correction is needed here.
+// Rebuilds whichever day block(s) actually changed rather than patching
+// DOM nodes in place — simpler and immune to stale-index bugs.
+function _moveStopTo(videoId, stopObj, destDayIdx, destIndex, container) {
+  const loc = _locateStop(videoId, stopObj);
+  if (!loc) return;
+  const srcDayIdx = loc.dayIdx;
+  loc.stops.splice(loc.stopIdx, 1);
+  DATA[videoId].days[destDayIdx].stops.splice(destIndex, 0, stopObj);
+  _rebuildDayInContainer(videoId, srcDayIdx, container);
+  if (destDayIdx !== srcDayIdx) _rebuildDayInContainer(videoId, destDayIdx, container);
+}
+
 function buildDayBlock(videoId, dayIdx) {
   const day = DATA[videoId].days[dayIdx];
   const block = document.createElement("div");
@@ -1148,8 +1362,29 @@ function buildDayBlock(videoId, dayIdx) {
 
   const stopsWrap = document.createElement("div");
   stopsWrap.className = "stops-wrap";
-  day.stops.forEach((stop, stopIdx) => stopsWrap.appendChild(buildStopRow(videoId, dayIdx, stopIdx)));
   block.appendChild(stopsWrap);
+  _rebuildStopsWrap(videoId, dayIdx, block);
+
+  // Dec 23 2026 (Gerry) — drop target for drag-and-drop reordering,
+  // including dragging a stop in from a DIFFERENT day's block; _moveStopTo
+  // locates the dragged stop fresh by object reference, so it doesn't
+  // matter which day it started in.
+  stopsWrap.addEventListener("dragover", (e) => {
+    if (!_draggedStop || _draggedStop.videoId !== videoId) return;
+    e.preventDefault();
+    stopsWrap.classList.add("drop-target-active");
+  });
+  stopsWrap.addEventListener("dragleave", (e) => {
+    if (e.target === stopsWrap) stopsWrap.classList.remove("drop-target-active");
+  });
+  stopsWrap.addEventListener("drop", (e) => {
+    if (!_draggedStop || _draggedStop.videoId !== videoId) return;
+    e.preventDefault();
+    stopsWrap.classList.remove("drop-target-active");
+    const destIndex = _dropIndexForY(stopsWrap, e.clientY);
+    _moveStopTo(videoId, _draggedStop.stop, dayIdx, destIndex, block.parentElement);
+    _draggedStop = null;
+  });
 
   const warningEl = document.createElement("div");
   warningEl.className = "day-distance-warning hidden text-xs text-amber-700 bg-amber-100 rounded-lg px-3 py-2 mt-2";
@@ -1177,7 +1412,7 @@ function buildDayBlock(videoId, dayIdx) {
 
   function appendNewStop(stopData) {
     DATA[videoId].days[dayIdx].stops.push(stopData);
-    stopsWrap.appendChild(buildStopRow(videoId, dayIdx, DATA[videoId].days[dayIdx].stops.length - 1));
+    _rebuildStopsWrap(videoId, dayIdx, block);
     refreshDayDistanceWarning(videoId, dayIdx, block);
   }
   function blankStop(name) {
@@ -1241,19 +1476,54 @@ function buildDayBlock(videoId, dayIdx) {
   return block;
 }
 
-function buildStopRow(videoId, dayIdx, stopIdx) {
-  const stop = DATA[videoId].days[dayIdx].stops[stopIdx];
+// Dec 23 2026 (Gerry) — redesigned as a compact single line (drag handle,
+// ↑↓ arrows, name, quarter/area, ⚠️ if a problem, quick remove, expand
+// chevron); clicking it opens the full field editor, with the
+// rarely-touched fields (photo URL, transfer note, maps override, tip)
+// tucked behind a second "More" disclosure inside that. Takes the stop
+// OBJECT, not an index — see _locateStop above.
+function buildStopRow(videoId, stop) {
   const row = document.createElement("div");
   row.className = "stop-row";
-  row.dataset.stop = stopIdx;
+  row.draggable = true;
 
   const catOptions = CATEGORIES.map((c) => `<option value="${c}" ${c === stop.category ? "selected" : ""}>${c}</option>`).join("");
+  const loc0 = _locateStop(videoId, stop);
+  const isFirst = !loc0 || loc0.stopIdx === 0;
+  const isLast = !loc0 || loc0.stopIdx === loc0.stops.length - 1;
+  const hasName = !!(stop.name && stop.name.trim());
 
-  row.innerHTML = `
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 mb-3">
+  const collapsed = document.createElement("div");
+  collapsed.className = "stop-row-collapsed";
+  collapsed.innerHTML = `
+    <span class="drag-handle" title="Drag to reorder — within or between days">⠿</span>
+    <span class="stop-reorder-arrows">
+      <button type="button" class="stop-move-up" title="Move up" ${isFirst ? "disabled" : ""}>▲</button>
+      <button type="button" class="stop-move-down" title="Move down" ${isLast ? "disabled" : ""}>▼</button>
+    </span>
+    <span class="stop-warn-icon ${_stopHasWarning(stop) ? "" : "hidden"}" title="Missing/invalid coordinates or photo — check details">⚠️</span>
+    <span class="stop-row-name ${hasName ? "" : "is-untitled"}">${hasName ? escapeHtml(stop.name) : "(untitled stop)"}</span>
+    <span class="stop-row-area">${escapeHtml(stop.area_label || "")}</span>
+    <button type="button" class="stop-row-remove-quick" title="Remove">${xIconSvg()}</button>
+    <span class="stop-row-chevron">▾</span>
+  `;
+  row.appendChild(collapsed);
+
+  const details = document.createElement("div");
+  details.className = "stop-row-details hidden";
+  details.innerHTML = `
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3 mt-3">
       <div class="md:col-span-2"><label class="field-label">Name</label><input class="stop-name" value="${escapeHtml(stop.name)}"></div>
       <div><label class="field-label">Category</label><select class="stop-category">${catOptions}</select></div>
-      <div>
+    </div>
+    <div class="mb-3"><label class="field-label">Description</label><textarea class="stop-desc">${escapeHtml(stop.description)}</textarea></div>
+    <div class="hotel-only-fields grid grid-cols-1 md:grid-cols-2 gap-3 mb-3 ${stop.category === "hotel" ? "" : "hidden"}">
+      <div><label class="field-label">Property type</label><input class="stop-property-type" placeholder="e.g. Boutique Hotel" value="${escapeHtml(stop.property_type || "")}"></div>
+      <div><label class="field-label">Area</label><input class="stop-area-label" placeholder="e.g. Old Town" value="${escapeHtml(stop.area_label || "")}"></div>
+    </div>
+    <button type="button" class="stop-more-toggle">More ▾</button>
+    <div class="stop-more-panel hidden">
+      <div class="mb-3">
         <label class="field-label flex items-center gap-1.5">
           <span>Photo URL</span>
           ${stop.photo_is_fallback ? '<span class="text-[9px] font-semibold normal-case tracking-normal text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full">generic match — check this one</span>' : ""}
@@ -1266,19 +1536,12 @@ function buildStopRow(videoId, dayIdx, stopIdx) {
           <input class="stop-photo flex-1" value="${escapeHtml(stop.photo_url || "")}">
         </div>
       </div>
-    </div>
-    <div class="mb-3"><label class="field-label">Description</label><textarea class="stop-desc">${escapeHtml(stop.description)}</textarea></div>
-    <div class="hotel-only-fields grid grid-cols-1 md:grid-cols-2 gap-3 mb-3 ${stop.category === "hotel" ? "" : "hidden"}">
-      <div><label class="field-label">Property type</label><input class="stop-property-type" placeholder="e.g. Boutique Hotel" value="${escapeHtml(stop.property_type || "")}"></div>
-      <div><label class="field-label">Area</label><input class="stop-area-label" placeholder="e.g. Old Town" value="${escapeHtml(stop.area_label || "")}"></div>
-    </div>
-    <div class="mb-3"><label class="field-label">Transfer note</label><input class="stop-transfer-note" placeholder="e.g. Short walk from Old Town" value="${escapeHtml(stop.transfer_note || "")}"></div>
-    <div class="mb-3">
-      <label class="field-label">Maps link override <span class="text-gray-400 normal-case font-normal">(paste an address, or a full Google Maps link if search couldn't find it)</span></label>
-      <input class="stop-maps-override" placeholder="e.g. 12 Rue de l'Abreuvoir, 75018 Paris — or paste a maps.google.com link" value="${escapeHtml(stop.maps_url_override || "")}">
-    </div>
-    <div class="flex gap-3 items-end">
-      <div class="flex-1">
+      <div class="mb-3"><label class="field-label">Transfer note</label><input class="stop-transfer-note" placeholder="e.g. Short walk from Old Town" value="${escapeHtml(stop.transfer_note || "")}"></div>
+      <div class="mb-3">
+        <label class="field-label">Maps link override <span class="text-gray-400 normal-case font-normal">(paste an address, or a full Google Maps link if search couldn't find it)</span></label>
+        <input class="stop-maps-override" placeholder="e.g. 12 Rue de l'Abreuvoir, 75018 Paris — or paste a maps.google.com link" value="${escapeHtml(stop.maps_url_override || "")}">
+      </div>
+      <div class="mb-1">
         <label class="field-label">Tip</label>
         <select class="stop-tip-presets mb-1.5">
           <option value="">Quick tip presets…</option>
@@ -1292,53 +1555,119 @@ function buildStopRow(videoId, dayIdx, stopIdx) {
         </select>
         <input class="stop-tip" value="${escapeHtml(stop.tip || "")}">
       </div>
+    </div>
+    <div class="flex justify-end mt-3">
       <button class="pill-btn pill-red btn-interactive delete-stop-btn text-xs">${xIconSvg()}<span>Remove</span></button>
     </div>
   `;
+  row.appendChild(details);
 
-  row.querySelector(".stop-tip-presets").addEventListener("change", (e) => {
+  // ── Expand/collapse the details panel ──
+  collapsed.addEventListener("click", (e) => {
+    if (e.target.closest(".stop-move-up, .stop-move-down, .stop-row-remove-quick, .drag-handle")) return;
+    const willOpen = details.classList.contains("hidden");
+    details.classList.toggle("hidden");
+    row.classList.toggle("is-open", willOpen);
+  });
+
+  // ── "More" sub-disclosure (photo/transfer/maps/tip) ──
+  const moreToggle = details.querySelector(".stop-more-toggle");
+  const morePanel = details.querySelector(".stop-more-panel");
+  moreToggle.addEventListener("click", () => {
+    const nowHidden = morePanel.classList.toggle("hidden");
+    moreToggle.textContent = nowHidden ? "More ▾" : "Less ▴";
+  });
+
+  // ── Up/down arrows — reorder within the same day only; dragging is how
+  // a stop moves to a DIFFERENT day (see buildDayBlock's drop handler) ──
+  collapsed.querySelector(".stop-move-up").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = _locateStop(videoId, stop);
+    if (!loc || loc.stopIdx === 0) return;
+    const arr = loc.stops;
+    [arr[loc.stopIdx - 1], arr[loc.stopIdx]] = [arr[loc.stopIdx], arr[loc.stopIdx - 1]];
+    const block = row.closest(".day-block");
+    if (block) { _rebuildStopsWrap(videoId, loc.dayIdx, block); refreshDayDistanceWarning(videoId, loc.dayIdx, block); }
+  });
+  collapsed.querySelector(".stop-move-down").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = _locateStop(videoId, stop);
+    if (!loc || loc.stopIdx === loc.stops.length - 1) return;
+    const arr = loc.stops;
+    [arr[loc.stopIdx + 1], arr[loc.stopIdx]] = [arr[loc.stopIdx], arr[loc.stopIdx + 1]];
+    const block = row.closest(".day-block");
+    if (block) { _rebuildStopsWrap(videoId, loc.dayIdx, block); refreshDayDistanceWarning(videoId, loc.dayIdx, block); }
+  });
+
+  // ── Quick remove from the collapsed row (same confirm as the full
+  // Remove button below — only clears the in-editor draft; nothing is
+  // deleted server-side until "Save changes") ──
+  function doRemove() {
+    if (!confirm(`Remove "${stop.name || "this stop"}" from the itinerary?`)) return;
+    const loc = _locateStop(videoId, stop);
+    if (!loc) return;
+    const block = row.closest(".day-block");
+    loc.stops.splice(loc.stopIdx, 1);
+    if (block) { _rebuildStopsWrap(videoId, loc.dayIdx, block); refreshDayDistanceWarning(videoId, loc.dayIdx, block); }
+  }
+  collapsed.querySelector(".stop-row-remove-quick").addEventListener("click", (e) => { e.stopPropagation(); doRemove(); });
+  details.querySelector(".delete-stop-btn").addEventListener("click", doRemove);
+
+  // ── Drag and drop (HTML5 DnD — no library) ──
+  row.addEventListener("dragstart", (e) => {
+    _draggedStop = { videoId, stop };
+    row.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", ""); } catch (_) { /* some browsers require data to be set */ }
+  });
+  row.addEventListener("dragend", () => {
+    row.classList.remove("dragging");
+    _draggedStop = null;
+    document.querySelectorAll(".stops-wrap.drop-target-active").forEach((el) => el.classList.remove("drop-target-active"));
+  });
+
+  // ── Field bindings (unchanged behavior from before the redesign) ──
+  details.querySelector(".stop-tip-presets").addEventListener("change", (e) => {
     if (!e.target.value) return;
     stop.tip = e.target.value;
-    row.querySelector(".stop-tip").value = e.target.value;
+    details.querySelector(".stop-tip").value = e.target.value;
     e.target.value = "";
   });
-
-  row.querySelector(".stop-name").addEventListener("input", (e) => { stop.name = e.target.value; });
-  row.querySelector(".stop-category").addEventListener("change", (e) => {
+  details.querySelector(".stop-name").addEventListener("input", (e) => {
+    stop.name = e.target.value;
+    const nameEl = collapsed.querySelector(".stop-row-name");
+    const v = e.target.value.trim();
+    nameEl.textContent = v || "(untitled stop)";
+    nameEl.classList.toggle("is-untitled", !v);
+  });
+  details.querySelector(".stop-category").addEventListener("change", (e) => {
     stop.category = e.target.value;
-    row.querySelector(".hotel-only-fields").classList.toggle("hidden", e.target.value !== "hotel");
+    details.querySelector(".hotel-only-fields").classList.toggle("hidden", e.target.value !== "hotel");
   });
-  row.querySelector(".stop-photo").addEventListener("input", (e) => {
+  details.querySelector(".stop-photo").addEventListener("input", (e) => {
     stop.photo_url = e.target.value;
-    const img = row.querySelector(".stop-photo-preview");
+    const img = details.querySelector(".stop-photo-preview");
     if (img) { img.classList.add("hidden"); img.src = e.target.value; }
+    collapsed.querySelector(".stop-warn-icon").classList.toggle("hidden", !_stopHasWarning(stop));
   });
-  attachUploadZone(row.querySelector(".stop-photo-dropzone"), (url) => {
+  attachUploadZone(details.querySelector(".stop-photo-dropzone"), (url) => {
     stop.photo_url = url;
     stop.photo_is_fallback = false;
-    row.querySelector(".stop-photo").value = url;
-    const img = row.querySelector(".stop-photo-preview");
+    details.querySelector(".stop-photo").value = url;
+    const img = details.querySelector(".stop-photo-preview");
     img.classList.add("hidden");
     img.src = url;
+    collapsed.querySelector(".stop-warn-icon").classList.toggle("hidden", !_stopHasWarning(stop));
   });
-  row.querySelector(".stop-desc").addEventListener("input", (e) => { stop.description = e.target.value; });
-  row.querySelector(".stop-property-type").addEventListener("input", (e) => { stop.property_type = e.target.value; });
-  row.querySelector(".stop-area-label").addEventListener("input", (e) => { stop.area_label = e.target.value; });
-  row.querySelector(".stop-transfer-note").addEventListener("input", (e) => { stop.transfer_note = e.target.value; });
-  row.querySelector(".stop-maps-override").addEventListener("input", (e) => { stop.maps_url_override = e.target.value; });
-  row.querySelector(".stop-tip").addEventListener("input", (e) => { stop.tip = e.target.value; });
-  row.querySelector(".delete-stop-btn").addEventListener("click", () => {
-    // Dec 21 2026 (Gerry): confirm before removing — this only clears
-    // the in-editor draft; nothing is deleted on the server until "Save
-    // changes" is clicked (Cancel on the editor discards it as before).
-    if (!confirm(`Remove "${stop.name || "this stop"}" from the itinerary?`)) return;
-    const stops = DATA[videoId].days[dayIdx].stops;
-    const pos = stops.indexOf(stop);
-    if (pos > -1) stops.splice(pos, 1);
-    row.remove();
-    const block = row.closest(".day-block");
-    if (block) refreshDayDistanceWarning(videoId, dayIdx, block);
+  details.querySelector(".stop-desc").addEventListener("input", (e) => { stop.description = e.target.value; });
+  details.querySelector(".stop-property-type").addEventListener("input", (e) => { stop.property_type = e.target.value; });
+  details.querySelector(".stop-area-label").addEventListener("input", (e) => {
+    stop.area_label = e.target.value;
+    collapsed.querySelector(".stop-row-area").textContent = e.target.value;
   });
+  details.querySelector(".stop-transfer-note").addEventListener("input", (e) => { stop.transfer_note = e.target.value; });
+  details.querySelector(".stop-maps-override").addEventListener("input", (e) => { stop.maps_url_override = e.target.value; });
+  details.querySelector(".stop-tip").addEventListener("input", (e) => { stop.tip = e.target.value; });
 
   return row;
 }

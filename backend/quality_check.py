@@ -10,21 +10,39 @@ publishes anything. Final approval is always a manual decision in the
 admin panel (POST /admin/approve/{video_id}).
 
 By design this does NOT check:
-  - Stops per day: a day can legitimately be a single full-day activity
-    (a hike, a boat trip, a long museum visit) — stop count alone isn't a
-    quality signal.
   - Hotel presence: GetWay auto-populates a generic "Hotels in [city]"
     fallback elsewhere in the product for routes with no hotel stop, so an
     empty hotel_banner_photo_url on the Itinerary object doesn't mean the
     visitor sees no hotel content.
 
-It DOES check (added Nov 2026, task 14) one geographic thing: whether a
-day's stops are unreasonably far apart for a single day (see
-_MAX_SAME_DAY_KM/_day_distance_findings below) — unlike everything else
-in this file, this is deliberately NOT auto-fixed or reordered anywhere,
-only flagged, because the schema has no "this is a travel/transfer day"
-field to tell a genuine excursion/transfer day apart from a real mistake
-— only a human (Gerry) can make that call.
+It DOES check two geographic/pacing things, both deliberately NOT
+auto-fixed or reordered anywhere — only flagged for Gerry's own judgment,
+since neither has a clean "this is definitely wrong" rule:
+  - (Nov 2026, task 14) whether a day's stops are unreasonably far apart
+    for a single day (_MAX_SAME_DAY_KM/_day_distance_findings) — a day
+    CAN legitimately span a big distance (a genuine excursion/transfer
+    day), so this is a prompt to review, not a verdict.
+  - (Dec 23 2026) whether a day has only 1 stop
+    (_single_stop_day_findings) — a day can legitimately be a single
+    full-day activity (a hike, a boat trip, a long museum visit), so
+    again just a flag, not a rule that 1-stop days are wrong.
+  - (Dec 23 2026) whether a stop sits far from the rest of the trip's own
+    stops (_centroid_outlier_findings, _MAX_TRIP_CENTROID_KM) — pure
+    Python, zero Google/Claude cost, a safety net for a manually-edited
+    stop or a route generated before places.py's own geo-sanity check
+    existed.
+
+Dec 23 2026 (Gerry, "AI Check comparing route to video") added a second,
+OPTIONAL layer that only runs when a route has a stored transcript (see
+database.get_route_transcript / the transcript_text param below): one
+more Haiku call (_haiku_video_compare_findings) that re-reads the
+creator's own transcript — independently of whatever the original
+generation call did or didn't notice — to (a) spot a specific place
+clearly named in the transcript that never became a stop at all, and
+(b) flag a day whose stop order doesn't make sense (e.g. a bar before a
+daytime sight). A route with nothing stored (generated before this
+existed) simply skips this layer — everything above still runs exactly
+as before.
 
 Split between two layers, on purpose:
   - Countable facts (coordinate RANGE validity, placeholder/missing
@@ -83,6 +101,15 @@ _PLACEHOLDER_PHOTO_MARKERS = ("picsum.photos",)
 # judgment, not a hard "this is broken" signal.
 _MAX_SAME_DAY_KM = 60
 
+# Dec 23 2026 (Gerry, "AI Check comparing route to video") — same
+# threshold places.py's own generation-time geo-sanity check uses
+# (_MAX_STOP_DISTANCE_STRICT_KM). A stop this far from the rest of the
+# trip's own stops is a pure-Python safety net for "outside the city" —
+# catches a manually-edited stop or a route generated before that
+# geo-sanity check existed, with zero Google/Claude cost (no fresh Places
+# lookup needed — just the coordinates already saved on each stop).
+_MAX_TRIP_CENTROID_KM = 30.0
+
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     from math import radians, sin, cos, sqrt, atan2
@@ -122,6 +149,149 @@ def _day_distance_findings(itinerary: Itinerary) -> dict:
                 "deduction": 8,
             }
     return findings
+
+
+def _single_stop_day_findings(itinerary: Itinerary) -> dict:
+    """
+    Dec 23 2026 (Gerry, item 1 of the three admin tasks) — flags any day
+    with exactly one stop, same spirit as _day_distance_findings (a
+    pacing/balance thing for Gerry's judgment, never auto-fixed or
+    reordered). Keyed by (day, 0), same whole-day convention — never
+    collides with _day_distance_findings in practice, since that one only
+    ever fires for 2+ stops.
+    """
+    findings: dict = {}
+    for day in itinerary.days:
+        if len(day.stops) == 1:
+            findings[(day.day, 0)] = {
+                "name": "(whole day)",
+                "problems": ["only 1 stop scheduled this day — review pacing/balance"],
+                "deduction": 4,
+            }
+    return findings
+
+
+def _centroid_outlier_findings(itinerary: Itinerary) -> dict:
+    """
+    Flags a stop far from the whole trip's own center of mass. Needs 3+
+    stops with coordinates to compute a meaningful centroid — with fewer,
+    "far from X" doesn't mean anything (a 2-stop trip's centroid IS one
+    of the two stops). Keyed by (day, stop_number), same as
+    _deterministic_stop_findings — can merge with an existing finding for
+    the same stop (e.g. "missing photo" AND "far from the rest of the
+    trip" both fire for one stop).
+    """
+    findings: dict = {}
+    pts = []
+    for day in itinerary.days:
+        for i, s in enumerate(day.stops, start=1):
+            if s.lat is not None and s.lng is not None:
+                pts.append((day.day, i, s.lat, s.lng, s.name))
+    if len(pts) < 3:
+        return findings
+    centroid_lat = sum(p[2] for p in pts) / len(pts)
+    centroid_lng = sum(p[3] for p in pts) / len(pts)
+    for day_num, stop_num, lat, lng, name in pts:
+        dist = _haversine_km(centroid_lat, centroid_lng, lat, lng)
+        if dist > _MAX_TRIP_CENTROID_KM:
+            findings[(day_num, stop_num)] = {
+                "name": name,
+                "problems": [f"{round(dist)} km from the rest of the trip — check this isn't a different city"],
+                "deduction": 10,
+            }
+    return findings
+
+
+_VIDEO_COMPARE_SYSTEM = """You are a travel-itinerary QA reviewer for GetWay, a TikTok-to-itinerary travel platform.
+
+You'll get the creator's own narration transcript for a travel video, and the itinerary GetWay built from it (a flat list of stops: day, stop_number, name, category, on_screen_name).
+
+Task 1 — MISSING PLACES: does the transcript clearly name a specific real place (a restaurant, bar, cafe, shop, attraction — not a generic category) that ISN'T already one of the stops below? Match loosely — "Mary Microforno" and "Mary's Micro Bar" are the same place, don't flag it as missing. Only flag a place specific enough that someone could search for it by name; never flag a vague mention ("grabbed a coffee somewhere", "a cute little shop").
+
+Task 2 — DAY ORDER: for each day, does anything in the stop order clearly not make sense for a real day out — e.g. a bar/rooftop/nightlife stop scheduled before a daytime sightseeing stop? Only flag a CLEAR mismatch; most days have no issue here — leave it out rather than guess.
+
+Reply with ONLY a JSON object, no preamble, no markdown fences:
+{
+  "missing_places": [{"name": "...", "reason": "one short sentence in English quoting or paraphrasing what the transcript said"}],
+  "order_problems": [{"day": 1, "note": "one short sentence in English"}]
+}
+
+Both arrays can be empty — most itineraries will have nothing to flag."""
+
+
+def _haiku_video_compare_findings(itinerary: Itinerary, transcript_text: str) -> tuple[list, list, float]:
+    """
+    The ONE new paid call this check adds (Dec 23 2026, Gerry's "AI Check
+    comparing route to video"): re-reads the ORIGINAL creator transcript
+    itself to independently spot a place the generation call noticed but
+    didn't end up adding as a stop. Deliberately does NOT reuse/trust
+    anything the generation call itself decided to drop — Gerry's
+    explicit condition: a place that call never recognized as a place AT
+    ALL wouldn't be on a "here's what I dropped" list either, so the same
+    gap would just repeat. This is a fresh, independent read of the
+    transcript, every time the check runs. Also flags a day whose stop
+    order doesn't make sense (e.g. a bar before a daytime sight).
+
+    Returns ([], [], 0.0) on any failure, or when transcript_text is empty
+    (nothing stored for this route — see the transcript_text DB
+    migration; a route generated before Dec 23 2026 needs a "Generate
+    again" to backfill it) — never blocks the rest of the check.
+    """
+    if not transcript_text or not transcript_text.strip():
+        return [], [], 0.0
+
+    stops_payload = []
+    for day in itinerary.days:
+        for i, stop in enumerate(day.stops, start=1):
+            stops_payload.append({
+                "day": day.day,
+                "stop_number": i,
+                "name": stop.name,
+                "category": stop.category,
+                "on_screen_name": getattr(stop, "on_screen_name", "") or "",
+            })
+
+    user_content = json.dumps({
+        "destination": itinerary.destination,
+        "transcript": transcript_text,
+        "stops": stops_payload,
+    }, ensure_ascii=False)
+
+    try:
+        response = _client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=1200,
+            system=_VIDEO_COMPARE_SYSTEM,
+            messages=[{"role": "user", "content": user_content}],
+        )
+        usage = getattr(response, "usage", None)
+        cost_usd = 0.0
+        if usage:
+            cost_usd = (
+                usage.input_tokens * _HAIKU_INPUT_PER_MTOK
+                + usage.output_tokens * _HAIKU_OUTPUT_PER_MTOK
+            ) / 1_000_000
+
+        raw = response.content[0].text.strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
+        result = json.loads(raw)
+
+        missing_places = [
+            {"name": m["name"], "reason": m.get("reason", "")}
+            for m in result.get("missing_places", [])
+            if m.get("name")
+        ]
+        order_problems = [
+            {"day": o["day"], "note": o["note"]}
+            for o in result.get("order_problems", [])
+            if o.get("day") and o.get("note")
+        ]
+        return missing_places, order_problems, cost_usd
+    except Exception as e:
+        print(f"[QualityCheck] Video-compare Haiku check failed (non-fatal): {e}")
+        return [], [], 0.0
+
 
 _QUALITY_SYSTEM = """You are a travel-itinerary QA reviewer for GetWay, a TikTok-to-itinerary travel platform.
 
@@ -255,7 +425,7 @@ def _haiku_stop_findings(itinerary: Itinerary) -> tuple[dict, float]:
     return findings, cost_usd
 
 
-def ai_quality_check(itinerary: Itinerary) -> dict:
+def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
     """
     Runs the full AI quality check on a generated itinerary and returns a
     JSON-serializable result:
@@ -265,6 +435,7 @@ def ai_quality_check(itinerary: Itinerary) -> dict:
           "status": str,         # "good" | "needs_attention" | "poor"
           "issues": [str, ...],
           "suggestions": [str, ...],
+          "missing_places": [{"name": str, "reason": str}, ...],
           "cost_usd": float,
         }
 
@@ -275,6 +446,21 @@ def ai_quality_check(itinerary: Itinerary) -> dict:
     compact on purpose so the admin panel doesn't repeat the same stop
     three times over.
 
+    `transcript_text` (Dec 23 2026, Gerry's "AI Check comparing route to
+    video") is optional and backward compatible: pass the route's stored
+    transcript (database.get_route_transcript) to also run
+    _haiku_video_compare_findings — a second, independent Haiku call that
+    re-reads the transcript to catch a place generation missed entirely,
+    and flags a day whose stop order doesn't make sense. Omit it (or pass
+    "") for a route with nothing stored yet — those two checks simply
+    don't run, identical to this function's behavior before this param
+    existed. `missing_places` is new in the returned dict either way
+    (empty list when there's nothing to flag, or when transcript_text
+    wasn't given) — unlike every other finding here, a missing place
+    isn't a problem with an EXISTING stop, so it doesn't fold into
+    `issues`; the admin panel's own "Fix" action (search + add, or
+    dismiss) reads directly from this list.
+
     Never raises. This is a QA aid for the admin, not a gate — the itinerary
     is generated (or shown in the panel) exactly the same whether this
     check succeeds, partially succeeds, or fails outright.
@@ -282,15 +468,30 @@ def ai_quality_check(itinerary: Itinerary) -> dict:
     try:
         det_findings = _deterministic_stop_findings(itinerary)
         day_distance_findings = _day_distance_findings(itinerary)
+        single_stop_findings = _single_stop_day_findings(itinerary)
+        centroid_findings = _centroid_outlier_findings(itinerary)
         haiku_findings, cost_usd = _haiku_stop_findings(itinerary)
+        missing_places, order_problems, compare_cost_usd = _haiku_video_compare_findings(itinerary, transcript_text)
+        cost_usd += compare_cost_usd
 
-        # Merge the per-stop and per-day dicts — distinct key spaces
-        # (stop_number 0 is never a real stop), so no collision risk.
+        # Merge every per-stop/per-day dict into one — stop_number 0 is
+        # never a real stop, so whole-day findings (day_distance,
+        # single_stop) can't collide with per-stop ones; per-stop dicts
+        # (deterministic, centroid, haiku) CAN collide with each other for
+        # the same stop, and do get combined below.
         merged: dict = {}
         for key, entry in det_findings.items():
             merged[key] = dict(entry)
         for key, entry in day_distance_findings.items():
             merged[key] = dict(entry)
+        for key, entry in single_stop_findings.items():
+            merged[key] = dict(entry)
+        for key, entry in centroid_findings.items():
+            if key in merged:
+                merged[key]["problems"] += entry["problems"]
+                merged[key]["deduction"] += entry["deduction"]
+            else:
+                merged[key] = dict(entry)
         for key, entry in haiku_findings.items():
             if key in merged:
                 merged[key]["problems"] += entry["problems"]
@@ -312,6 +513,19 @@ def ai_quality_check(itinerary: Itinerary) -> dict:
             else:
                 suggestions.append(f"Fix '{entry['name']}': {', '.join(entry['problems'])}")
 
+        # Order problems are day-level, like day_distance/single_stop —
+        # just sourced from Haiku's judgment instead of pure math, so they
+        # read naturally into the same issues/suggestions lists.
+        for op in order_problems:
+            deduction += 6
+            issues.append(f"Day {op['day']}: {op['note']}")
+            suggestions.append(f"Review Day {op['day']}'s stop order: {op['note']}")
+
+        # Missing places aren't a problem with an existing stop — nothing
+        # to point `issues` at yet — so they get their own top-level list
+        # instead, still counted against the score.
+        deduction += 12 * len(missing_places)
+
         score = max(0, min(100, 100 - deduction))
 
         if score >= 80:
@@ -326,6 +540,7 @@ def ai_quality_check(itinerary: Itinerary) -> dict:
             "status": status,
             "issues": issues,
             "suggestions": suggestions,
+            "missing_places": missing_places,
             "cost_usd": round(cost_usd, 6),
         }
     except Exception as e:
@@ -335,5 +550,6 @@ def ai_quality_check(itinerary: Itinerary) -> dict:
             "status": "poor",
             "issues": [f"AI quality check failed to run: {e}"],
             "suggestions": ["Check the route manually — the automatic check crashed."],
+            "missing_places": [],
             "cost_usd": 0.0,
         }

@@ -45,6 +45,7 @@ from models import (
     TripBuildRequest, TripSaveRequest, TripSaveResponse, TripEditStateResponse,
     TripSearchRequest, TripSearchResponse,
     VibeQuizMatchRequest, VibeQuizMatchResponse, MonthDestinationsResponse,
+    VisibilityIn,
 )
 import database
 from extractor import (
@@ -236,7 +237,7 @@ def _is_unknown_destination(destination: str | None) -> bool:
 
 def _run_generation_pipeline(
     url: str, video_id: str, max_frames: int
-) -> tuple[Itinerary, dict, str, list]:
+) -> tuple[Itinerary, dict, str, list, str]:
     """
     The full paid pipeline — shared by POST /extract (brand-new video_id)
     and POST /admin/regenerate/{video_id} ("Generate again", Task 15, Nov
@@ -245,8 +246,8 @@ def _run_generation_pipeline(
     dedupe → UNKNOWN-destination gate → Places enrichment → grounded
     descriptions → car rental photo.
 
-    Returns (itinerary, meta, ai_price_category, ai_tags) rather than
-    saving anything or running the AI quality check itself — the two
+    Returns (itinerary, meta, ai_price_category, ai_tags, transcript_text)
+    rather than saving anything or running the AI quality check itself — the two
     callers save differently (database.save_itinerary for a brand-new
     route vs. database.save_regenerated_itinerary for an existing one,
     which preserves status/stats/curation fields that a regenerate must
@@ -561,7 +562,7 @@ def _run_generation_pipeline(
 
         itinerary.comments = [Comment(**c) for c in raw_comments]
 
-    return itinerary, meta, ai_price_category, ai_tags
+    return itinerary, meta, ai_price_category, ai_tags, transcript_text
 
 
 # ── Task 15 follow-up (Gerry's Nov 2026 feedback) ───────────────────────────
@@ -572,7 +573,7 @@ def _run_generation_pipeline(
 _auto_regenerating_video_ids: set[str] = set()
 
 
-def _finish_regeneration(video_id: str, itinerary: Itinerary, pipeline_version: str, quality_check: dict | None) -> str | None:
+def _finish_regeneration(video_id: str, itinerary: Itinerary, pipeline_version: str, quality_check: dict | None, transcript_text: str = "") -> str | None:
     """
     Shared decision point for every path that just finished re-running the
     full generation pipeline on an EXISTING route's original video — the
@@ -597,6 +598,11 @@ def _finish_regeneration(video_id: str, itinerary: Itinerary, pipeline_version: 
     status = database.get_route_status(video_id)
     if status is None:
         return None
+    # Dec 23 2026 — save the freshly-fetched transcript either way (same
+    # source video regardless of branch below); harmless if a "pending"
+    # regeneration is later discarded, since it's the same video's own
+    # narration, not itinerary content that needs Gerry's review.
+    database.save_route_transcript(video_id, transcript_text)
     if status == "approved":
         database.save_pending_regeneration(video_id, itinerary, pipeline_version=pipeline_version, quality_check=quality_check)
         return "pending"
@@ -631,16 +637,16 @@ def _auto_regenerate_stale_route(video_id: str, url: str, max_frames: int):
     _auto_regenerating_video_ids.add(video_id)
     try:
         print(f"[AutoRegenerate] {video_id} — stale pipeline_version, regenerating in background")
-        itinerary, meta, ai_price_category, ai_tags = _run_generation_pipeline(
+        itinerary, meta, ai_price_category, ai_tags, transcript_text = _run_generation_pipeline(
             url, video_id, max_frames
         )
         qc_result = None
         try:
-            qc_result = ai_quality_check(itinerary)
+            qc_result = ai_quality_check(itinerary, transcript_text=transcript_text)
         except Exception as e:
             print(f"[AutoRegenerate] {video_id} quality check failed (non-fatal): {e}")
 
-        mode = _finish_regeneration(video_id, itinerary, PIPELINE_VERSION, qc_result)
+        mode = _finish_regeneration(video_id, itinerary, PIPELINE_VERSION, qc_result, transcript_text=transcript_text)
         if mode is None:
             print(f"[AutoRegenerate] {video_id} vanished before background regeneration finished — dropping result")
         elif mode == "pending":
@@ -738,12 +744,16 @@ def extract(req: ExtractRequest, background_tasks: BackgroundTasks):
         )
     print(f"[Cache MISS] {video_id} not in database — proceeding to AI pipeline")
 
-    itinerary, meta, ai_price_category, ai_tags = _run_generation_pipeline(
+    itinerary, meta, ai_price_category, ai_tags, transcript_text = _run_generation_pipeline(
         url, video_id, req.max_frames
     )
 
     # ── Layer 8: save to database ─────────────────────────────────────────────
     database.save_itinerary(video_id, url, itinerary, pipeline_version=PIPELINE_VERSION)
+    # Dec 23 2026 — same transcript already fetched above, just kept this
+    # time (see the transcript_text DB migration's docstring) so a later
+    # AI Check can independently compare it against the saved stops.
+    database.save_route_transcript(video_id, transcript_text)
 
     # ── Layer 9: AI Quality Check — Claude Haiku (~$0.001, non-fatal) ─────────
     # Runs automatically on every freshly generated route so a score is
@@ -751,7 +761,7 @@ def extract(req: ExtractRequest, background_tasks: BackgroundTasks):
     # need to click "🤖 AI Check" manually. This only flags issues — it
     # never approves/rejects/publishes anything; that's always Gerry's call.
     try:
-        qc_result = ai_quality_check(itinerary)
+        qc_result = ai_quality_check(itinerary, transcript_text=transcript_text)
         database.save_quality_check(video_id, qc_result)
         print(f"[QualityCheck] {video_id} → score={qc_result['score']} status={qc_result['status']}")
     except Exception as e:
@@ -1520,17 +1530,17 @@ def admin_regenerate(video_id: str, max_frames: int = 8):
     url = existing.source_url
     print(f"[Regenerate] {video_id} ({existing.destination}) — admin-triggered, bypassing cache")
 
-    itinerary, meta, ai_price_category, ai_tags = _run_generation_pipeline(
+    itinerary, meta, ai_price_category, ai_tags, transcript_text = _run_generation_pipeline(
         url, video_id, max_frames
     )
 
     qc_result = None
     try:
-        qc_result = ai_quality_check(itinerary)
+        qc_result = ai_quality_check(itinerary, transcript_text=transcript_text)
     except Exception as e:
         print(f"[QualityCheck] Failed (non-fatal): {e}")
 
-    mode = _finish_regeneration(video_id, itinerary, PIPELINE_VERSION, qc_result)
+    mode = _finish_regeneration(video_id, itinerary, PIPELINE_VERSION, qc_result, transcript_text=transcript_text)
     if mode is None:
         raise HTTPException(404, "Route not found")
     if mode == "applied" and qc_result:
@@ -2307,7 +2317,11 @@ def admin_quality_check(video_id: str):
     if changed:
         database.save_days(video_id, itinerary.days)
 
-    result = ai_quality_check(itinerary)
+    # Dec 23 2026 — "" for a route generated before the transcript_text
+    # column existed (never a crash, just means the video-comparison
+    # checks below silently don't run — same as today's behavior).
+    transcript_text = database.get_route_transcript(video_id)
+    result = ai_quality_check(itinerary, transcript_text=transcript_text)
     result["fixed_count"] = fixed_count
     database.save_quality_check(video_id, result)
     return result
@@ -3090,6 +3104,47 @@ def admin_make_public(video_id: str):
     if not database.set_route_privacy(video_id, False):
         raise HTTPException(404, "Route not found")
     return {"status": "ok", "video_id": video_id, "is_private": False}
+
+
+_VISIBILITY_STATES = {
+    "draft":     ("pending",  None),
+    "link_only": ("approved", True),
+    "published": ("approved", False),
+}
+
+
+@app.post("/admin/set-visibility/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_set_visibility(video_id: str, body: VisibilityIn):
+    """
+    Dec 23 2026 (Gerry) — the admin panel's single "Чернова / Само с линк /
+    Публикуван" select. Replaces 4 separate button clicks (Approve, Hide,
+    Make public, Make private) with ONE call that sets both underlying
+    fields (status, is_private) atomically — see models.VisibilityIn for
+    the exact mapping. Reject is intentionally NOT reachable here — it
+    stays its own button/endpoint (POST /admin/reject/{video_id}), a
+    distinct soft-delete action, not a visibility level.
+
+    "link_only" needs no login to view: GET /itinerary/{video_id} (and
+    GET /trip/{slug}) have no auth check and don't look at is_private —
+    it only controls whether the route is LISTED (GET /routes) and
+    indexable (see models.VisibilityIn's own docstring / is_private's
+    original Fix-4 docstring on admin_make_private above). Anyone who has
+    the direct link can always open it.
+    """
+    if body.state not in _VISIBILITY_STATES:
+        raise HTTPException(400, "state must be one of: draft, link_only, published")
+    new_status, is_private = _VISIBILITY_STATES[body.state]
+    if not database.set_status(video_id, new_status):
+        raise HTTPException(404, "Route not found")
+    if is_private is not None:
+        database.set_route_privacy(video_id, is_private)
+    if new_status == "approved":
+        # Same reasoning as admin_approve above — a stop's current
+        # photo/address is worth reusing for a later route in the same city.
+        itinerary = database.get_itinerary(video_id)
+        if itinerary:
+            database.cache_stops_from_itinerary(itinerary.destination, itinerary)
+    return {"status": "ok", "video_id": video_id, "new_status": new_status, "is_private": is_private}
 
 
 @app.post("/admin/set-creator-joined/{video_id}", dependencies=[Depends(verify_admin_secret)])

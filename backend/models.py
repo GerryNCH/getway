@@ -407,6 +407,22 @@ class RouteMeta(BaseModel):
     creator_handle: str = ""      # e.g. "@username"
 
 
+class VisibilityIn(BaseModel):
+    """
+    Dec 23 2026 (Gerry) — the admin panel's single "Чернова / Само с линк
+    / Публикуван" select, replacing 4 separate buttons (Approve, Hide,
+    Make public, Make private) with one state. Maps to the two existing,
+    still-independent underlying fields (see main.admin_set_visibility):
+      draft      -> status="pending"
+      link_only  -> status="approved", is_private=True
+      published  -> status="approved", is_private=False
+    Reject is deliberately NOT one of these three — it's a separate,
+    soft-delete action (POST /admin/reject/{video_id}), kept as its own
+    button because it means something different from a visibility level.
+    """
+    state: str   # "draft" | "link_only" | "published"
+
+
 class SiteSettings(BaseModel):
     hero_slides: list[str] = []          # Homepage rotating background images
     featured_route_ids: list[str] = []    # Ordered video_ids to show on the

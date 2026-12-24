@@ -3262,6 +3262,28 @@ def admin_regenerate_summaries(dry_run: bool = True, ids: str = ""):
     }
 
 
+@app.post("/admin/rewrite-summary", dependencies=[Depends(verify_admin_secret)])
+def admin_rewrite_summary(itinerary: Itinerary):
+    """
+    Dec 24 2026 round 9 (Gerry: a manual stop edit in the admin panel left
+    the summary stale, pointing at stops that no longer match) — the admin
+    editor's "Rewrite summary" button. Same Haiku call
+    /admin/regenerate-summaries above already uses (generate_trip_summary,
+    empirically ~$0.00125/call per _SUMMARY_REGEN_EST_COST_PER_ROUTE_USD),
+    just scoped to the ONE route currently open in the editor, fed from
+    the request body — the admin's CURRENT, possibly-unsaved days/stops
+    as held in the browser — rather than re-reading the database, so an
+    edit not yet saved is still reflected in the rewrite. Doesn't write
+    to the database itself; the admin still applies it via the normal
+    "Save changes" / PUT /admin/route/{video_id} like every other field.
+    """
+    stop_names = [s.name for d in itinerary.days for s in d.stops]
+    summary, cost_usd = generate_trip_summary(itinerary.destination, stop_names)
+    if not summary:
+        raise HTTPException(502, "Haiku rewrite failed — try again")
+    return {"summary": summary, "cost_usd": round(cost_usd, 6)}
+
+
 @app.put("/admin/meta/{video_id}", dependencies=[Depends(verify_admin_secret)])
 def admin_update_meta(video_id: str, meta: RouteMeta):
     """

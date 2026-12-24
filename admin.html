@@ -248,17 +248,6 @@ document.getElementById("login-password").addEventListener("keydown", (e) => { i
 document.getElementById("logout-btn").addEventListener("click", () => { sessionStorage.removeItem("getway_admin_secret"); location.reload(); });
 if (SECRET) tryLogin(SECRET);
 
-// Dec 24 2026 (Gerry: tuck "Clear cache" under a "More ▾" menu) — ONE
-// global click listener, added once at page load, closes any open
-// buildMoreMenu panel the click landed outside of. Deliberately not
-// added per-card inside buildMoreMenu itself — cards are rebuilt on
-// every loadTab() reload (after nearly every admin action), and a
-// listener attached to `document` per card would never get cleaned up
-// with its card, leaking one more handler every reload.
-document.addEventListener("click", () => {
-  document.querySelectorAll(".more-menu-panel:not(.hidden)").forEach((m) => m.classList.add("hidden"));
-});
-
 // ── API helpers ───────────────────────────────────────────────────────
 // The admin secret travels as the X-Admin-Secret header, never as a
 // ?secret= query param — a query param gets written into Railway's
@@ -377,6 +366,33 @@ const _STOP_EMOJI_RULES = [
   [["shop", "mall", "boutique", "store"], "🛍️"],
   [["hotel", "lodging", "resort", "hostel", "guesthouse", "b&b"], "🏨"],
 ];
+// Dec 24 2026 round 9 (Gerry: "Mary е bakery, а стана sight") — maps
+// Google's place_type (same free-text field stopTypeEmoji below reads)
+// to one of GetWay's own category values, for a stop added via the
+// missing-places "Add" picker or the day block's own "+ Add stop"
+// search — both already capture candidate/result.place_type onto the
+// new stop but used to hardcode category: "sight" regardless, which is
+// wrong (feeds the day-pacing-cap big-visit count AND the admin's
+// colored category icon/label, not just cosmetics). Only maps to
+// "hotel"/"beach"/"food" — the 3 values with an unambiguous place_type
+// keyword set — everything else (museum, church, ruins, market, shop,
+// viewpoint, park…) falls back to "sight", same as the old hardcoded
+// default, rather than guessing at "activity" (reserved for bookable
+// GYG-style excursions, which a Places category alone can't confirm).
+const _CATEGORY_FROM_PLACE_TYPE_RULES = [
+  [["hotel", "lodging", "resort", "hostel", "guesthouse", "b&b"], "hotel"],
+  [["beach", "lido"], "beach"],
+  [["pizza", "bakery", "breakfast", "pastry", "patisserie", "cafe", "café", "coffee", "gelato", "ice cream", "ice-cream", "bar", "rooftop", "pub", "night club", "nightclub", "lounge", "speakeasy", "cocktail", "wine bar", "restaurant", "trattoria", "osteria", "eatery", "diner", "steakhouse", "bistro", "noodle", "sushi", "pizzeria"], "food"],
+];
+function categoryFromPlaceType(placeType) {
+  const t = (placeType || "").toLowerCase();
+  if (!t) return "sight";
+  for (const [keywords, category] of _CATEGORY_FROM_PLACE_TYPE_RULES) {
+    if (keywords.some((kw) => t.includes(kw))) return category;
+  }
+  return "sight";
+}
+
 function stopTypeEmoji(stop) {
   const t = (stop.place_type || "").toLowerCase();
   for (const [keywords, emoji] of _STOP_EMOJI_RULES) {
@@ -796,7 +812,7 @@ function buildCard(item, listType) {
         <span class="text-gray-400 font-sans text-sm font-normal">· ${escapeHtml(item.duration)}</span>
         ${dupCount > 1 ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">Duplicate clip (${dupCount}×)</span>` : ""}
         ${item.pending_regeneration ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">🆕 New version pending</span>` : ""}
-        ${item.is_private ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-gray-600 bg-gray-200 px-2 py-0.5 rounded-full">🔒 Private</span>` : ""}
+        ${item.is_private ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-gray-600 bg-gray-200 px-2 py-0.5 rounded-full" title="Shows up in the Published tab (it's approved) but isn't listed on the site — only someone with the direct link can open it">🔗 Creator link</span>` : ""}
         ${item.creator_joined ? `<span class="text-[10px] font-semibold uppercase tracking-wide text-violet-700 bg-violet-100 px-2 py-0.5 rounded-full">🤝 Creator joined</span>` : ""}
         <span class="qc-score-badge text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full hidden"></span>
       </div>
@@ -846,9 +862,7 @@ function buildCard(item, listType) {
     secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
   }
   secondary.appendChild(makePillBtn("Re-check", "pill-gray ai-check-btn text-xs", () => doAIQualityCheck(item.video_id, card), searchCheckIconSvg()));
-  secondary.appendChild(buildMoreMenu([
-    { label: "Clear cache", danger: true, onClick: () => doClearCache(item.video_id) },
-  ]));
+  secondary.appendChild(makePillBtn("Clear cache", "pill-gray text-xs", () => doClearCache(item.video_id), trashIconSvg()));
 
   // AI Quality Check result panel — populated automatically below if a
   // check already ran (e.g. right after generation), or after the "🤖 AI
@@ -889,48 +903,6 @@ function makePillBtn(label, cls, onClick, iconSvg) {
   b.innerHTML = `${iconSvg || ""}<span>${label}</span>`;
   b.addEventListener("click", onClick);
   return b;
-}
-
-// Dec 24 2026 (Gerry: "Опрости го" — fewer buttons on the card) — a
-// single "More ▾" pill that reveals a small dropdown of secondary
-// actions, so a rarely-used/destructive one (Clear cache) doesn't sit at
-// the same visual weight as Preview/Generate again. `items`:
-// [{label, onClick, danger}]. Closing on an outside click is handled by
-// ONE global listener installed once at page load (see above) — not
-// here, to avoid a new document-level listener leaking on every reload.
-function buildMoreMenu(items) {
-  const wrap = document.createElement("div");
-  wrap.className = "relative inline-block";
-
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "pill-btn pill-gray btn-interactive";
-  btn.innerHTML = `<span>More ▾</span>`;
-
-  const menu = document.createElement("div");
-  menu.className = "more-menu-panel hidden absolute right-0 mt-1 z-20 bg-white border border-gray-200 rounded-xl shadow-lg py-1 min-w-[160px]";
-  items.forEach((it) => {
-    const mi = document.createElement("button");
-    mi.type = "button";
-    mi.className = `w-full text-left px-3 py-2 text-xs hover:bg-gray-50 ${it.danger ? "text-red-600" : "text-gray-700"}`;
-    mi.textContent = it.label;
-    mi.addEventListener("click", (e) => {
-      e.stopPropagation();
-      menu.classList.add("hidden");
-      it.onClick();
-    });
-    menu.appendChild(mi);
-  });
-
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    document.querySelectorAll(".more-menu-panel").forEach((m) => { if (m !== menu) m.classList.add("hidden"); });
-    menu.classList.toggle("hidden");
-  });
-
-  wrap.appendChild(btn);
-  wrap.appendChild(menu);
-  return wrap;
 }
 
 // Dec 24 2026 (Gerry: replace the "Mark creator joined" button with a
@@ -984,7 +956,7 @@ function addMissingPlaceAsStop(videoId, card, candidate) {
   }
   const dayIdx = days.length - 1;
   days[dayIdx].stops.push({
-    name: candidate.name, category: "sight", description: "", tip: "",
+    name: candidate.name, category: categoryFromPlaceType(candidate.place_type), description: "", tip: "",
     photo_url: candidate.photo_url || "", photo_is_fallback: !candidate.photo_url,
     is_specific_name: true, booking_url: "", expedia_url: "",
     property_type: "", area_label: candidate.area_label || "", transfer_note: "",
@@ -1280,17 +1252,49 @@ function buildEditorBody(item) {
 
   const summaryWrap = document.createElement("div");
   summaryWrap.className = "mb-4";
-  summaryWrap.innerHTML = `<label class="field-label">Destination + route summary</label><textarea class="itin-summary">${escapeHtml(item.summary || "")}</textarea>`;
+  summaryWrap.innerHTML = `
+    <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
+      <label class="field-label mb-0">Destination + route summary</label>
+      <button type="button" class="pill-btn pill-gray btn-interactive text-xs rewrite-summary-btn">${sparklesIconSvg()}<span>Rewrite summary</span></button>
+    </div>
+    <textarea class="itin-summary">${escapeHtml(item.summary || "")}</textarea>
+    <div class="rewrite-summary-status hidden text-[11px] text-gray-400 mt-1"></div>
+  `;
   summaryWrap.querySelector(".itin-summary").addEventListener("input", (e) => { item.summary = e.target.value; });
+  // Dec 24 2026 round 9 (Gerry: "След ръчна промяна на спирките резюмето
+  // остава старо") — same cheap Haiku call /admin/regenerate-summaries
+  // already uses (ai_analyzer.generate_trip_summary, empirically
+  // ~$0.00125/call — see main.py's _SUMMARY_REGEN_EST_COST_PER_ROUTE_USD),
+  // just fed the admin's CURRENT in-browser days/stops — including any
+  // edit not yet saved — instead of whatever's still in the database.
+  // Doesn't touch the database itself; like every other editor field,
+  // the new text only sticks once "Save changes" is clicked.
+  const rewriteBtn = summaryWrap.querySelector(".rewrite-summary-btn");
+  const rewriteStatus = summaryWrap.querySelector(".rewrite-summary-status");
+  rewriteBtn.addEventListener("click", async () => {
+    rewriteBtn.disabled = true;
+    rewriteBtn.querySelector("span").textContent = "Rewriting…";
+    rewriteStatus.classList.add("hidden");
+    try {
+      const result = await apiPost("/admin/rewrite-summary", {
+        destination: item.destination, duration: item.duration, days: item.days,
+      });
+      item.summary = result.summary;
+      summaryWrap.querySelector(".itin-summary").value = result.summary;
+      rewriteStatus.textContent = `Rewritten — $${(result.cost_usd || 0).toFixed(4)}`;
+      rewriteStatus.classList.remove("hidden");
+    } catch (e) {
+      alert("Error: " + e.message);
+    } finally {
+      rewriteBtn.disabled = false;
+      rewriteBtn.querySelector("span").textContent = "Rewrite summary";
+    }
+  });
   wrap.appendChild(summaryWrap);
 
   wrap.appendChild(buildGalleryEditor(item));
 
-  wrap.appendChild(buildHotelBannerEditor(item));
-
-  wrap.appendChild(buildCarRentalEditor(item));
-
-  wrap.appendChild(buildMetaRow(item));
+  wrap.appendChild(buildExtrasSection(item));
 
   const daysWrap = document.createElement("div");
   daysWrap.className = "days-wrap";
@@ -1359,6 +1363,40 @@ function buildGalleryEditor(item) {
 
 const TAG_OPTIONS = ["most_popular", "luxury", "budget_friendly", "exotic", "mountain", "city", "beach"];
 const PRICE_OPTIONS = ["€", "€€", "€€€"];
+
+// Dec 24 2026 round 8 (Gerry: "Рядко ползваните полета... да са скрити
+// зад бутон + Extras") — the hotel-banner photo, car-rental box, and
+// homepage curation (price/handle/tags) are each set once per route and
+// rarely touched again afterward, unlike the gallery/days/stops just
+// above which get edited every session — tucked behind one collapsed-
+// by-default toggle so the editor's first screen is just the content
+// that actually changes. Collapsed state is NOT persisted (starts closed
+// on every card render) — these are look-then-close, not a workspace.
+function buildExtrasSection(item) {
+  const container = document.createElement("div");
+  container.className = "mb-5";
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.className = "pill-btn pill-gray btn-interactive text-xs extras-toggle-btn";
+  toggleBtn.innerHTML = `<span>+ Extras</span>`;
+
+  const body = document.createElement("div");
+  body.className = "extras-body hidden mt-3 space-y-5";
+  body.appendChild(buildHotelBannerEditor(item));
+  body.appendChild(buildCarRentalEditor(item));
+  body.appendChild(buildMetaRow(item));
+
+  toggleBtn.addEventListener("click", () => {
+    const opening = body.classList.contains("hidden");
+    body.classList.toggle("hidden");
+    toggleBtn.querySelector("span").textContent = opening ? "− Extras" : "+ Extras";
+  });
+
+  container.appendChild(toggleBtn);
+  container.appendChild(body);
+  return container;
+}
 
 function buildHotelBannerEditor(item) {
   const box = document.createElement("div");
@@ -2027,7 +2065,7 @@ function buildDayBlock(videoId, dayIdx) {
       const result = await apiGet(`/admin/search-place?name=${encodeURIComponent(name)}&destination=${encodeURIComponent(DATA[videoId].destination)}`);
       if (result.found) {
         appendNewStop({
-          name: result.name, category: "sight", description: "", tip: "",
+          name: result.name, category: categoryFromPlaceType(result.place_type), description: "", tip: "",
           photo_url: result.photo_url || "", photo_is_fallback: !result.photo_url,
           is_specific_name: true, booking_url: "", expedia_url: "",
           property_type: "", area_label: result.area_label || "", transfer_note: "",

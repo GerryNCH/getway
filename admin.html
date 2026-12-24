@@ -52,19 +52,20 @@
   label.field-label { font-size: 11px; font-weight: 600; color: #9CA3AF; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; display: block; }
 
   .stop-row { border: 1px solid #EEF0F3; border-radius: 14px; padding: 0; margin-bottom: 8px; background: #FAFAFB; overflow: hidden; }
-  .stop-row.dragging { opacity: .35; }
   .day-block { border-left: 3px solid #E9E3FB; padding-left: 16px; margin-bottom: 20px; }
-  .stops-wrap.drop-target-active { background: #F5F3FF; border-radius: 10px; outline: 2px dashed #C4B5FD; }
+  /* Dec 24 2026 (Gerry: "клик върху точка скролва до спирката") — brief
+     flash on the stop-row/day-block a top-list finding was clicked for. */
+  .qc-scroll-highlight { outline: 2px solid #8B5CF6; outline-offset: 2px; border-radius: 12px; transition: outline-color 1.4s ease; }
 
-  /* Dec 23 2026 (Gerry) — compact single-line stop row: drag handle +
-     up/down arrows + name + quarter + ⚠️ + quick remove + expand chevron.
-     Click the row to open full details; "More" inside those details
-     hides the rarely-touched fields (photo URL, transfer note, maps
-     override, tip) behind a second disclosure. */
+  /* Dec 24 2026 (Gerry: "Опрости го" — drag handle removed, the day-move
+     dropdown is now the only way to move a stop between days) — compact
+     single-line stop row: up/down arrows + name + quarter + ⚠️ + day-move
+     dropdown + quick remove + expand chevron. Click the row to open full
+     details; "More" inside those details hides the rarely-touched fields
+     (photo URL, transfer note, maps override, tip) behind a second
+     disclosure. */
   .stop-row-collapsed { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; user-select: none; }
   .stop-row-collapsed:hover { background: #F3F1FB; }
-  .drag-handle { cursor: grab; color: #C7CAD1; font-size: 14px; line-height: 1; flex: 0 0 auto; padding: 2px; touch-action: none; }
-  .drag-handle:active { cursor: grabbing; }
   .stop-reorder-arrows { display: flex; flex-direction: column; flex: 0 0 auto; }
   .stop-reorder-arrows button { border: none; background: none; cursor: pointer; color: #9CA3AF; font-size: 9px; line-height: 1; padding: 1px 3px; }
   .stop-reorder-arrows button:hover:not(:disabled) { color: #6D28D9; }
@@ -247,6 +248,17 @@ document.getElementById("login-password").addEventListener("keydown", (e) => { i
 document.getElementById("logout-btn").addEventListener("click", () => { sessionStorage.removeItem("getway_admin_secret"); location.reload(); });
 if (SECRET) tryLogin(SECRET);
 
+// Dec 24 2026 (Gerry: tuck "Clear cache" under a "More ▾" menu) — ONE
+// global click listener, added once at page load, closes any open
+// buildMoreMenu panel the click landed outside of. Deliberately not
+// added per-card inside buildMoreMenu itself — cards are rebuilt on
+// every loadTab() reload (after nearly every admin action), and a
+// listener attached to `document` per card would never get cleaned up
+// with its card, leaking one more handler every reload.
+document.addEventListener("click", () => {
+  document.querySelectorAll(".more-menu-panel:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+});
+
 // ── API helpers ───────────────────────────────────────────────────────
 // The admin secret travels as the X-Admin-Secret header, never as a
 // ?secret= query param — a query param gets written into Railway's
@@ -333,6 +345,51 @@ async function loadTab(tab) {
 
 function escapeHtml(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
 
+// Dec 24 2026 (Gerry: "Пред името на всяка спирка емоджи по вида от
+// Google") — maps Google's own place-type label (places.py's
+// _place_type_display/_place_type_fallback — e.g. "Pizza restaurant",
+// "Art museum", "Church") to one representative emoji. Keyword/substring
+// based, not an exact lookup table: Google's own display label is
+// free-text and varies widely ("Italian restaurant" vs "Steakhouse" vs
+// plain "Restaurant" should all read as 🍽️). Checked in order below,
+// most specific first (pizza/bakery/cafe/gelato/bar before the general
+// restaurant catch-all, so "Pizza restaurant" gets 🍕 not 🍽️). Falls
+// back to the stop's own category when place_type is empty (e.g. an
+// Activity stop Places never matched).
+//
+// DUPLICATED in index.html (the public route page) so both show the
+// same emoji per stop — no shared JS module between the two single-file
+// apps, so keep both copies in sync if this list changes.
+const _STOP_EMOJI_RULES = [
+  [["pizza"], "🍕"],
+  [["bakery", "breakfast", "pastry", "patisserie"], "🥐"],
+  [["cafe", "café", "coffee"], "☕"],
+  [["gelato", "ice cream", "ice-cream"], "🍦"],
+  [["bar", "rooftop", "pub", "night club", "nightclub", "lounge", "speakeasy", "cocktail", "wine bar"], "🍸"],
+  [["restaurant", "trattoria", "osteria", "eatery", "diner", "steakhouse", "bistro", "noodle", "sushi", "pizzeria"], "🍽️"],
+  [["museum", "gallery"], "🏛️"],
+  [["church", "cathedral", "basilica", "chapel", "mosque", "synagogue", "temple", "place of worship"], "⛪"],
+  [["ruins", "monument", "landmark", "historic", "archaeological", "castle", "palace", "fort", "amphitheat"], "🏛️"],
+  [["park", "garden", "square", "plaza"], "🌳"],
+  [["beach", "lido"], "🏖️"],
+  [["viewpoint", "observation", "lookout", "panorama", "scenic"], "🌅"],
+  [["market", "bazaar"], "🧺"],
+  [["shop", "mall", "boutique", "store"], "🛍️"],
+  [["hotel", "lodging", "resort", "hostel", "guesthouse", "b&b"], "🏨"],
+];
+function stopTypeEmoji(stop) {
+  const t = (stop.place_type || "").toLowerCase();
+  for (const [keywords, emoji] of _STOP_EMOJI_RULES) {
+    if (keywords.some((kw) => t.includes(kw))) return emoji;
+  }
+  // No usable place_type from Google — fall back to the stop's own category.
+  if (stop.category === "hotel") return "🏨";
+  if (stop.category === "beach") return "🏖️";
+  if (stop.category === "food") return "🍽️";
+  if (stop.category === "sight") return "🏛️";
+  return "📍";
+}
+
 // Dec 2026 (Gerry, after the key-leak cleanup) — always-visible Google
 // usage banner (see the #google-usage-banner div above). Loaded once
 // right after login, not per-tab — the numbers don't need to be
@@ -344,14 +401,14 @@ async function loadGoogleUsageBanner() {
   try {
     const u = await apiGet("/admin/api-usage");
     el.innerHTML = `
-      <span>Google снимки днес: <strong>${u.photos_today}</strong> / ${u.photos_today_cap}</span>
+      <span>Google photos today: <strong>${u.photos_today}</strong> / ${u.photos_today_cap}</span>
       <span class="text-gray-300">·</span>
-      <span>Снимки този месец: <strong>${u.photos_this_month}</strong> / ${u.photos_month_free_cap} безплатни</span>
+      <span>Photos this month: <strong>${u.photos_this_month}</strong> / ${u.photos_month_free_cap} free</span>
       <span class="text-gray-300">·</span>
-      <span>Търсения този месец: <strong>${u.searches_this_month}</strong></span>
+      <span>Searches this month: <strong>${u.searches_this_month}</strong></span>
       <span class="text-gray-300">·</span>
-      <span>Приблизителна цена над лимита: <strong>$${u.approx_overage_cost_usd.toFixed(2)}</strong></span>
-      <a href="https://console.cloud.google.com/billing/01C96B-870591-D85D13?authuser=2" target="_blank" rel="noopener" class="underline text-[#6D28D9] ml-1">Виж точната сметка ↗</a>
+      <span>Est. cost over the limit: <strong>$${u.approx_overage_cost_usd.toFixed(2)}</strong></span>
+      <a href="https://console.cloud.google.com/billing/01C96B-870591-D85D13?authuser=2" target="_blank" rel="noopener" class="underline text-[#6D28D9] ml-1">View exact bill ↗</a>
     `;
   } catch (e) {
     el.innerHTML = `<span class="text-gray-400">Google usage unavailable</span>`;
@@ -677,9 +734,9 @@ async function doBulk(listType, action) {
 // each, the active one highlighted. Clicking a different one calls the
 // exact same /admin/set-visibility endpoint as before.
 const VISIBILITY_OPTIONS = [
-  { value: "draft", icon: "🔒", label: "Скрит", desc: "никой не го вижда" },
-  { value: "link_only", icon: "🔗", label: "За създател", desc: "вижда го само който има линка" },
-  { value: "published", icon: "🌍", label: "В сайта", desc: "всички го виждат" },
+  { value: "draft", icon: "🔒", label: "Hidden", desc: "nobody can see it" },
+  { value: "link_only", icon: "🔗", label: "Creator link", desc: "only people with the link" },
+  { value: "published", icon: "🌍", label: "Live on site", desc: "everyone can see it" },
 ];
 
 function buildVisibilityControl(item) {
@@ -771,50 +828,27 @@ function buildCard(item, listType) {
   const primary = header.querySelector(".action-buttons-primary");
   const secondary = header.querySelector(".action-buttons-secondary");
 
-  if (listType === "pending") {
-    primary.appendChild(buildVisibilityControl(item));
-    primary.appendChild(makePillBtn("Reject", "pill-red", () => doReject(item.video_id), xIconSvg()));
+  // Dec 24 2026 (Gerry: "по-малко бутони") — pending/approved button sets
+  // are now identical except Reject's placement doesn't change; "Edit"
+  // is gone entirely (the editor always renders open below the card —
+  // see editor.className below, no more "hidden"/toggleEditor), and AI
+  // Check runs automatically server-side right after every generation
+  // and "Generate again" (see main.py's _run_generation_pipeline /
+  // admin_regenerate) — the button here is just "Re-check" for an
+  // on-demand manual re-run, same endpoint either way (doAIQualityCheck).
+  primary.appendChild(buildVisibilityControl(item));
+  if (item.url) primary.appendChild(buildCreatorJoinedToggle(item));
+  primary.appendChild(makePillBtn("Reject", "pill-red", () => doReject(item.video_id), xIconSvg()));
 
-    secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
-    if (item.url) {
-      secondary.appendChild(makePillBtn("View clip", "pill-gray", () => window.open(item.url, "_blank"), playIconSvg()));
-    }
-    secondary.appendChild(makePillBtn("Edit", "pill-gray", () => toggleEditor(card), editIconSvg()));
-    secondary.appendChild(makePillBtn("🤖 AI Check", "pill-gray ai-check-btn", () => doAIQualityCheck(item.video_id, card)));
-    if (item.url) {
-      secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
-    }
-    if (item.url) {
-      // Gated on item.url (has a source video), not item.creator_handle —
-      // a route like Vienna can have an EMPTY stored creator_handle but
-      // still show a derived @handle on the frontend (parsed straight
-      // from the TikTok URL, see index.html's tiktokHandleFromUrl), so
-      // the toggle must stay available for those too.
-      secondary.appendChild(makePillBtn(item.creator_joined ? "Creator joined ✓" : "Mark creator joined", "pill-gray", () => doToggleCreatorJoined(item.video_id, item.creator_joined)));
-    }
-    secondary.appendChild(makePillBtn("Clear cache", "pill-gray", () => doClearCache(item.video_id), refreshIconSvg()));
-  } else {
-    primary.appendChild(buildVisibilityControl(item));
-    primary.appendChild(makePillBtn("Reject", "pill-red", () => doReject(item.video_id), xIconSvg()));
-
-    secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
-    if (item.url) {
-      secondary.appendChild(makePillBtn("View clip", "pill-gray", () => window.open(item.url, "_blank"), playIconSvg()));
-    }
-    secondary.appendChild(makePillBtn("Edit", "pill-gray", () => toggleEditor(card), editIconSvg()));
-    if (item.url) {
-      secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
-    }
-    if (item.url) {
-      // Gated on item.url (has a source video), not item.creator_handle —
-      // a route like Vienna can have an EMPTY stored creator_handle but
-      // still show a derived @handle on the frontend (parsed straight
-      // from the TikTok URL, see index.html's tiktokHandleFromUrl), so
-      // the toggle must stay available for those too.
-      secondary.appendChild(makePillBtn(item.creator_joined ? "Creator joined ✓" : "Mark creator joined", "pill-gray", () => doToggleCreatorJoined(item.video_id, item.creator_joined)));
-    }
-    secondary.appendChild(makePillBtn("Clear cache", "pill-red solid", () => doClearCache(item.video_id), refreshIconSvg()));
+  secondary.appendChild(makePillBtn("Preview", "pill-gray", () => window.open(`${SITE_URL}/?route=${encodeURIComponent(item.video_id)}`, "_blank"), previewIconSvg()));
+  if (item.url) {
+    secondary.appendChild(makePillBtn("View clip", "pill-gray", () => window.open(item.url, "_blank"), playIconSvg()));
+    secondary.appendChild(makePillBtn("Generate again", "pill-gray regenerate-btn", () => doRegenerate(item.video_id, card), sparklesIconSvg()));
   }
+  secondary.appendChild(makePillBtn("Re-check", "pill-gray ai-check-btn text-xs", () => doAIQualityCheck(item.video_id, card), searchCheckIconSvg()));
+  secondary.appendChild(buildMoreMenu([
+    { label: "Clear cache", danger: true, onClick: () => doClearCache(item.video_id) },
+  ]));
 
   // AI Quality Check result panel — populated automatically below if a
   // check already ran (e.g. right after generation), or after the "🤖 AI
@@ -832,8 +866,10 @@ function buildCard(item, listType) {
   pendingRegenPanel.className = "pending-regen-panel hidden mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200";
   card.appendChild(pendingRegenPanel);
 
+  // Dec 24 2026 (Gerry: "'Edit' отпада: редакторът да се отваря направо
+  // под картата") — always rendered, never hidden-behind-a-click anymore.
   const editor = document.createElement("div");
-  editor.className = "editor hidden mt-5 pt-5 border-t border-gray-100";
+  editor.className = "editor mt-5 pt-5 border-t border-gray-100";
   editor.appendChild(buildEditorBody(item));
   card.appendChild(editor);
 
@@ -854,6 +890,61 @@ function makePillBtn(label, cls, onClick, iconSvg) {
   b.addEventListener("click", onClick);
   return b;
 }
+
+// Dec 24 2026 (Gerry: "Опрости го" — fewer buttons on the card) — a
+// single "More ▾" pill that reveals a small dropdown of secondary
+// actions, so a rarely-used/destructive one (Clear cache) doesn't sit at
+// the same visual weight as Preview/Generate again. `items`:
+// [{label, onClick, danger}]. Closing on an outside click is handled by
+// ONE global listener installed once at page load (see above) — not
+// here, to avoid a new document-level listener leaking on every reload.
+function buildMoreMenu(items) {
+  const wrap = document.createElement("div");
+  wrap.className = "relative inline-block";
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "pill-btn pill-gray btn-interactive";
+  btn.innerHTML = `<span>More ▾</span>`;
+
+  const menu = document.createElement("div");
+  menu.className = "more-menu-panel hidden absolute right-0 mt-1 z-20 bg-white border border-gray-200 rounded-xl shadow-lg py-1 min-w-[160px]";
+  items.forEach((it) => {
+    const mi = document.createElement("button");
+    mi.type = "button";
+    mi.className = `w-full text-left px-3 py-2 text-xs hover:bg-gray-50 ${it.danger ? "text-red-600" : "text-gray-700"}`;
+    mi.textContent = it.label;
+    mi.addEventListener("click", (e) => {
+      e.stopPropagation();
+      menu.classList.add("hidden");
+      it.onClick();
+    });
+    menu.appendChild(mi);
+  });
+
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    document.querySelectorAll(".more-menu-panel").forEach((m) => { if (m !== menu) m.classList.add("hidden"); });
+    menu.classList.toggle("hidden");
+  });
+
+  wrap.appendChild(btn);
+  wrap.appendChild(menu);
+  return wrap;
+}
+
+// Dec 24 2026 (Gerry: replace the "Mark creator joined" button with a
+// checkbox next to the visibility cards) — doToggleCreatorJoined already
+// decides which endpoint to call from the PRE-toggle value, same as the
+// old button's onclick did, so the checkbox just needs to pass that
+// along unchanged.
+function buildCreatorJoinedToggle(item) {
+  const label = document.createElement("label");
+  label.className = "flex items-center gap-1.5 text-xs text-gray-500 select-none cursor-pointer flex-shrink-0 px-1";
+  label.innerHTML = `<input type="checkbox" class="rounded" ${item.creator_joined ? "checked" : ""}><span>✓ Creator joined</span>`;
+  label.querySelector("input").addEventListener("change", () => doToggleCreatorJoined(item.video_id, item.creator_joined));
+  return label;
+}
 function checkIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20 6 9 17l-5-5"/></svg>`; }
 function xIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6 6 18M6 6l12 12"/></svg>`; }
 function editIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`; }
@@ -867,8 +958,6 @@ function playIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="non
 function plusIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14"/></svg>`; }
 function sparklesIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></svg>`; }
 function lockIconSvg() { return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`; }
-
-function toggleEditor(card) { card.querySelector(".editor").classList.toggle("hidden"); }
 
 // ── AI Quality Check ─────────────────────────────────────────────────
 // Purely advisory: shows the Claude Haiku-generated score, issues, and
@@ -939,12 +1028,15 @@ function addMissingPlaceByNameOnly(videoId, card, name) {
 // rather than an admin typing an exact known name — auto-picking risks
 // adding the wrong branch/business (confirmed live: "Mary" auto-added
 // "Mary Rome Apartment" instead of the actual bar/bakery).
-async function searchMissingPlaceCandidates(videoId, place) {
-  const contextHint = [place.place_type_hint, place.area_hint].filter(Boolean).join(" ");
-  const params = new URLSearchParams({ name: place.name, destination: DATA[videoId].destination });
+async function searchPlaceCandidates(videoId, name, contextHint) {
+  const params = new URLSearchParams({ name, destination: DATA[videoId].destination });
   if (contextHint) params.set("context_hint", contextHint);
   const result = await apiGet(`/admin/search-place-candidates?${params.toString()}`);
   return result.candidates || [];
+}
+async function searchMissingPlaceCandidates(videoId, place) {
+  const contextHint = [place.place_type_hint, place.area_hint].filter(Boolean).join(" ");
+  return searchPlaceCandidates(videoId, place.name, contextHint);
 }
 
 function renderQualityCheck(card, result) {
@@ -965,11 +1057,21 @@ function renderQualityCheck(card, result) {
     ? `<p class="text-sm text-emerald-700 mb-2">🔧 Auto-fixed ${fixedCount} stop(s) — coordinates/photo backfilled from Google Places.</p>`
     : "";
 
-  const issues = result.issues || [];
-  const issuesHtml = issues.length
+  // Dec 24 2026 (Gerry: "клик върху точка скролва до спирката") — built
+  // from the STRUCTURED stop_findings/day_findings now (same content
+  // result.issues already had as flat strings, kept for anything still
+  // reading those) so each line can carry a day/stop reference and jump
+  // to the matching row in the editor below — see scrollToQcFinding.
+  const stopFindings = result.stop_findings || [];
+  const dayFindings = result.day_findings || [];
+  const combinedFindings = [
+    ...dayFindings.map((f) => ({ day: f.day, stopNumber: 0, text: `Day ${f.day}: ${f.problems.join(", ")}` })),
+    ...stopFindings.map((f) => ({ day: f.day, stopNumber: f.stop_number, text: `Day ${f.day}, Stop ${f.stop_number}: '${f.name}' — ${f.problems.join(", ")}` })),
+  ].sort((a, b) => a.day - b.day || a.stopNumber - b.stopNumber);
+  const issuesHtml = combinedFindings.length
     ? `<div>
          <div class="text-[11px] uppercase tracking-wide text-gray-400 mb-1.5">⚠️ Issues</div>
-         <ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">${issues.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>
+         <ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">${combinedFindings.map((f) => `<li class="qc-issue-link cursor-pointer hover:underline hover:text-violet-700" data-day="${f.day}" data-stop="${f.stopNumber}">${escapeHtml(f.text)}</li>`).join("")}</ul>
        </div>`
     : "";
   const emptyHtml = issuesHtml
@@ -1011,6 +1113,10 @@ function renderQualityCheck(card, result) {
     ${fixedHtml}${issuesHtml}${emptyHtml}${missingHtml}
   `;
   panel.classList.remove("hidden");
+
+  panel.querySelectorAll(".qc-issue-link").forEach((li) => {
+    li.addEventListener("click", () => scrollToQcFinding(card, Number(li.dataset.day), Number(li.dataset.stop)));
+  });
 
   // Dec 23 2026 round 2 (Gerry: "Add" auto-added the wrong "Mary") — the
   // "Add" button now searches with transcript context (place-type +
@@ -1074,6 +1180,37 @@ function renderQualityCheck(card, result) {
   });
 }
 
+// Dec 24 2026 (Gerry: "клик върху точка скролва до спирката") — finds
+// the day block / stop row the clicked top-list finding refers to
+// (stopNumber 0 = a whole-day finding, scrolls to the day block itself),
+// expands it if it's a collapsed stop row so the inline finding banner
+// underneath is actually visible, scrolls it into view, and flashes it
+// briefly so Gerry can find it even in a long route.
+function scrollToQcFinding(card, day, stopNumber) {
+  const videoId = card.dataset.video;
+  if (!DATA[videoId]) return;
+  const dayIdx = DATA[videoId].days.findIndex((d) => d.day === day);
+  if (dayIdx === -1) return;
+  const block = card.querySelectorAll(".day-block")[dayIdx];
+  if (!block) return;
+
+  let target = block;
+  if (stopNumber > 0) {
+    const row = block.querySelectorAll(".stop-row")[stopNumber - 1];
+    if (row) {
+      target = row;
+      const details = row.querySelector(".stop-row-details");
+      if (details && details.classList.contains("hidden")) {
+        details.classList.remove("hidden");
+        row.classList.add("is-open");
+      }
+    }
+  }
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.add("qc-scroll-highlight");
+  setTimeout(() => target.classList.remove("qc-scroll-highlight"), 1600);
+}
+
 async function doAIQualityCheck(videoId, card) {
   const btn = card.querySelector(".ai-check-btn");
   const originalHtml = btn.innerHTML;
@@ -1083,6 +1220,13 @@ async function doAIQualityCheck(videoId, card) {
     const result = await apiPost(`/admin/quality-check/${encodeURIComponent(videoId)}`);
     if (DATA[videoId]) DATA[videoId].quality_check = result;
     renderQualityCheck(card, result);
+    // Dec 24 2026 (Gerry: findings shown inline under each stop) — the
+    // days-wrap doesn't otherwise know a check just ran; rebuild it so
+    // every stop/day's inline finding banner reflects the fresh result
+    // (a stop/day whose problem is now gone drops its banner, and a
+    // newly-flagged one gets one) instead of only the top qc-panel.
+    const daysWrapEl = card.querySelector(".days-wrap");
+    if (daysWrapEl) _rebuildDaysWrap(videoId, daysWrapEl);
   } catch (e) {
     alert("AI Check failed: " + e.message);
   } finally {
@@ -1379,6 +1523,66 @@ function refreshDayDistanceWarning(videoId, dayIdx, block) {
   }
 }
 
+// Dec 24 2026 (Gerry: "Fix" button must show the exact change before
+// Confirm) — mirrors ai_analyzer.enforce_day_pacing_cap's logic for ONE
+// day only (bars/rooftops to the end, then split once either cap is
+// exceeded) purely to COMPUTE A PREVIEW; applying it reuses the existing
+// _moveStopTo/day-creation helpers below, nothing new there. Same
+// constants as ai_analyzer.py/quality_check.py — keep all three in sync
+// if the pacing rule ever changes again. Returns null when the day
+// already fits both caps (shouldn't happen when called from a fixable
+// overloaded-day finding, but defensive), or { movedStops: [stop, ...] }
+// — exactly which stops a confirm would move to a brand-new day appended
+// at the end of the trip.
+const _MAX_BIG_VISITS_PER_DAY = 2;
+const _MAX_STOPS_PER_DAY = 5;
+const _BIG_VISIT_CATEGORIES = new Set(["sight", "activity", "beach", "village"]);
+const _BAR_NIGHTLIFE_KEYWORDS = ["bar", "rooftop", "pub", "club", "lounge", "speakeasy", "cocktail", "aperitivo", "wine bar"];
+function _isBarOrNightlifeStop(stop) {
+  if (stop.category !== "food") return false;
+  const text = `${stop.name} ${stop.description || ""}`.toLowerCase();
+  return _BAR_NIGHTLIFE_KEYWORDS.some((kw) => text.includes(kw));
+}
+function computeDaySplitPreview(videoId, dayIdx) {
+  const day = DATA[videoId].days[dayIdx];
+  const bars = day.stops.filter(_isBarOrNightlifeStop);
+  const rest = day.stops.filter((s) => !_isBarOrNightlifeStop(s));
+  const reordered = [...rest, ...bars];
+
+  const bigVisits = reordered.filter((s) => _BIG_VISIT_CATEGORIES.has(s.category)).length;
+  if (bigVisits <= _MAX_BIG_VISITS_PER_DAY && reordered.length <= _MAX_STOPS_PER_DAY) return null;
+
+  const blocks = [];
+  let preamble = [];
+  reordered.forEach((stop) => {
+    if (_BIG_VISIT_CATEGORIES.has(stop.category)) {
+      blocks.push([stop]);
+    } else if (blocks.length) {
+      blocks[blocks.length - 1].push(stop);
+    } else {
+      preamble.push(stop);
+    }
+  });
+
+  if (!blocks.length) {
+    const overflow = reordered.slice(_MAX_STOPS_PER_DAY);
+    return overflow.length ? { movedStops: overflow } : null;
+  }
+
+  const keptBlocks = [];
+  let keptCount = preamble.length;
+  for (const block of blocks) {
+    if (keptBlocks.length) {
+      if (keptBlocks.length + 1 > _MAX_BIG_VISITS_PER_DAY || keptCount + block.length > _MAX_STOPS_PER_DAY) break;
+    }
+    keptBlocks.push(block);
+    keptCount += block.length;
+  }
+  if (keptBlocks.length === blocks.length) return null;
+  const movedStops = blocks.slice(keptBlocks.length).flat();
+  return movedStops.length ? { movedStops } : null;
+}
+
 // Dec 23 2026 (Gerry) — stop rows are keyed by OBJECT REFERENCE, never by
 // a captured array index: indices go stale the moment a stop is dragged,
 // arrow-moved, added or removed elsewhere, so every row action re-locates
@@ -1430,15 +1634,242 @@ function _refreshStopWarningIcon(collapsed, stop) {
   icon.title = reason;
 }
 
-let _draggedStop = null; // { videoId, stop } — the one stop-row currently mid-drag
+// Dec 24 2026 (Gerry: "Всяка забележка от AI Check да е и под самата
+// спирка") — looks up the AI Check result ALREADY stored on
+// DATA[videoId].quality_check (set by doAIQualityCheck, or already
+// present on the item right after generation/"Generate again" — see
+// main.py's auto-run) for whichever stop_findings/day_findings entry
+// matches this stop/day's CURRENT position. Matched by (day number,
+// 1-based position in that day) at the time the check ran — if stops
+// were reordered since, a finding can point at the wrong row until the
+// next Re-check; same staleness every other part of this check already
+// has (the score badge, the top issues list).
+function _stopFindingFor(videoId, stop) {
+  const qc = DATA[videoId] && DATA[videoId].quality_check;
+  if (!qc || !qc.stop_findings) return null;
+  const loc = _locateStop(videoId, stop);
+  if (!loc) return null;
+  const dayNumber = DATA[videoId].days[loc.dayIdx].day;
+  const stopNumber = loc.stopIdx + 1;
+  return qc.stop_findings.find((f) => f.day === dayNumber && f.stop_number === stopNumber) || null;
+}
+function _dayFindingsFor(videoId, dayIdx) {
+  const qc = DATA[videoId] && DATA[videoId].quality_check;
+  if (!qc || !qc.day_findings) return [];
+  const dayNumber = DATA[videoId].days[dayIdx].day;
+  return qc.day_findings.filter((f) => f.day === dayNumber);
+}
 
-function _dropIndexForY(container, y) {
-  const rows = [...container.querySelectorAll(":scope > .stop-row:not(.dragging)")];
-  for (let i = 0; i < rows.length; i++) {
-    const rect = rows[i].getBoundingClientRect();
-    if (y < rect.top + rect.height / 2) return i;
+// Dec 24 2026 (Gerry: "До всяка забележка бутон Fix... нищо без
+// потвърждение") — generic two-step control: `describe()` computes and
+// returns the exact preview text for what a fix would do (or null/falsy
+// when there's nothing left to change, e.g. already fixed by something
+// else), shown with a separate Confirm/Cancel before `apply()` ever
+// runs. Used for the day-split fix below; the per-stop "re-search
+// Places" fix is involved enough (search → pick a candidate → THEN
+// confirm) to need its own control (buildStopResearchFix), not this one.
+function buildFixControl(describe, apply) {
+  const wrap = document.createElement("div");
+  wrap.className = "mt-1.5";
+
+  function renderButton() {
+    wrap.innerHTML = `<button type="button" class="pill-btn pill-purple btn-interactive text-xs fix-btn"><span>Fix</span></button>`;
+    wrap.querySelector(".fix-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const preview = describe();
+      if (!preview) {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.querySelector("span").textContent = "Nothing to fix";
+        return;
+      }
+      renderConfirm(preview);
+    });
   }
-  return rows.length;
+
+  function renderConfirm(preview) {
+    wrap.innerHTML = `
+      <div class="bg-white border border-violet-200 rounded-lg px-2.5 py-2 max-w-sm">
+        <div class="text-gray-700 mb-1.5">${escapeHtml(preview)}</div>
+        <div class="flex gap-1.5">
+          <button type="button" class="pill-btn pill-purple btn-interactive fix-confirm text-xs"><span>Confirm</span></button>
+          <button type="button" class="pill-btn pill-gray btn-interactive fix-cancel text-xs"><span>Cancel</span></button>
+        </div>
+      </div>
+    `;
+    wrap.querySelector(".fix-cancel").addEventListener("click", (e) => { e.stopPropagation(); renderButton(); });
+    wrap.querySelector(".fix-confirm").addEventListener("click", (e) => { e.stopPropagation(); apply(); });
+  }
+
+  renderButton();
+  return wrap;
+}
+
+// Dec 24 2026 — copies a chosen Places candidate's facts onto an
+// EXISTING stop (as opposed to addMissingPlaceAsStop, which creates a
+// brand-new one) and clears match_uncertain, since a match the admin
+// picked herself is by definition no longer "uncertain." Never touches
+// stop.name/description/category/tip — only the Places-sourced facts.
+function applyResearchedPlaceToStop(stop, candidate) {
+  stop.lat = candidate.lat;
+  stop.lng = candidate.lng;
+  stop.place_type = candidate.place_type || "";
+  stop.address = candidate.address || "";
+  if (candidate.area_label) stop.area_label = candidate.area_label;
+  stop.opening_hours_weekly = candidate.opening_hours_weekly || [];
+  stop.rating = candidate.rating || 0;
+  stop.user_rating_count = candidate.user_rating_count || 0;
+  stop.price_level = candidate.price_level || "";
+  stop.is_free = candidate.is_free || false;
+  stop.is_likely_paid = candidate.is_likely_paid || false;
+  if (candidate.photo_url) {
+    stop.photo_url = candidate.photo_url;
+    stop.photo_is_fallback = false;
+  }
+  stop.match_uncertain = false;
+  stop.matched_google_name = "";
+}
+
+// Dec 24 2026 (Gerry: "До всяка забележка бутон Fix... показва какво
+// точно ще промени") — the universal per-stop fix: every stop-level
+// finding (missing coordinates/photo, uncertain match, generic name,
+// centroid outlier) boils down to "the matched place might not be
+// right," so one mechanism covers all of them — search Google Places
+// again for this stop's name, let Gerry pick the real match (or Cancel),
+// THEN a separate Confirm before anything on the stop actually changes.
+function buildStopResearchFix(videoId, stop) {
+  const wrap = document.createElement("div");
+  wrap.className = "mt-1.5";
+
+  function renderButton() {
+    wrap.innerHTML = `<button type="button" class="pill-btn pill-purple btn-interactive text-xs stop-fix-btn"><span>Fix</span></button>`;
+    wrap.querySelector(".stop-fix-btn").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.querySelector("span").textContent = "Searching…";
+      let candidates = [];
+      try {
+        candidates = await searchPlaceCandidates(videoId, stop.name, stop.place_type || stop.area_label || "");
+      } catch (err) {
+        alert("Search failed: " + err.message);
+        renderButton();
+        return;
+      }
+      renderCandidates(candidates);
+    });
+  }
+
+  function renderCandidates(candidates) {
+    wrap.innerHTML = `
+      <div class="bg-white border border-violet-200 rounded-lg p-2 max-w-sm space-y-1.5">
+        <div class="text-gray-500">Pick the right match for "${escapeHtml(stop.name)}":</div>
+        ${candidates.length ? candidates.map((c, ci) => `
+          <button type="button" data-ci="${ci}" class="stop-fix-candidate btn-interactive w-full text-left flex items-center gap-2 bg-gray-50 hover:bg-violet-50 border border-gray-200 rounded-lg px-2 py-1.5">
+            ${c.photo_url ? `<img src="${c.photo_url}" class="w-8 h-8 rounded object-cover flex-shrink-0" alt="">` : `<div class="w-8 h-8 rounded bg-gray-200 flex-shrink-0"></div>`}
+            <div class="min-w-0 flex-1">
+              <div class="font-medium truncate">${escapeHtml(c.name)}</div>
+              <div class="text-[11px] text-gray-400 truncate">${escapeHtml([c.place_type, c.address].filter(Boolean).join(" · "))}</div>
+            </div>
+          </button>
+        `).join("") : `<div class="text-gray-400 px-1">No Google match found.</div>`}
+        <button type="button" class="stop-fix-cancel pill-btn pill-gray text-xs"><span>Cancel</span></button>
+      </div>
+    `;
+    wrap.querySelectorAll(".stop-fix-candidate").forEach((cbtn) => {
+      cbtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        renderConfirm(candidates[Number(cbtn.dataset.ci)]);
+      });
+    });
+    wrap.querySelector(".stop-fix-cancel").addEventListener("click", (e) => { e.stopPropagation(); renderButton(); });
+  }
+
+  function renderConfirm(candidate) {
+    wrap.innerHTML = `
+      <div class="bg-white border border-violet-200 rounded-lg px-2.5 py-2 max-w-sm">
+        <div class="text-gray-700 mb-1.5">Replace "${escapeHtml(stop.name)}"'s details with "${escapeHtml(candidate.name)}"${candidate.address ? `, ${escapeHtml(candidate.address)}` : ""}?</div>
+        <div class="flex gap-1.5">
+          <button type="button" class="pill-btn pill-purple btn-interactive stop-fix-confirm text-xs"><span>Confirm</span></button>
+          <button type="button" class="pill-btn pill-gray btn-interactive stop-fix-cancel2 text-xs"><span>Cancel</span></button>
+        </div>
+      </div>
+    `;
+    wrap.querySelector(".stop-fix-confirm").addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyResearchedPlaceToStop(stop, candidate);
+      const card = wrap.closest(".bento-card");
+      const loc = _locateStop(videoId, stop);
+      if (card && loc) {
+        const block = card.querySelectorAll(".day-block")[loc.dayIdx];
+        if (block) _rebuildStopsWrap(videoId, loc.dayIdx, block);
+        doAIQualityCheck(videoId, card);
+      }
+    });
+    wrap.querySelector(".stop-fix-cancel2").addEventListener("click", (e) => { e.stopPropagation(); renderButton(); });
+  }
+
+  renderButton();
+  return wrap;
+}
+
+// Dec 24 2026 — the inline amber banner a stop-level AI Check finding
+// gets, shown directly under the stop in its expanded details (in
+// addition to the top qc-panel's list — see renderQualityCheck). Returns
+// null when there's nothing to show for this stop right now.
+function buildStopFindingsBanner(videoId, stop) {
+  const finding = _stopFindingFor(videoId, stop);
+  if (!finding) return null;
+  const box = document.createElement("div");
+  box.className = "mb-3 text-xs text-amber-800 bg-amber-100 border border-amber-200 rounded-lg px-3 py-2";
+  box.innerHTML = `<div>⚠️ ${escapeHtml(finding.problems.join("; "))}</div>`;
+  if (finding.fixable) {
+    box.appendChild(buildStopResearchFix(videoId, stop));
+  }
+  return box;
+}
+
+// Dec 24 2026 — same idea as buildStopFindingsBanner, for a whole-day
+// finding (overloaded day, day-distance, single-stop-day, Haiku's
+// transcript-order judgment). Only an overloaded-day finding offers a
+// Fix (split the day — see computeDaySplitPreview); the others are
+// Gerry's own judgment calls with nothing safe to auto-compute (same as
+// quality_check.py never auto-fixes those server-side either).
+function buildDayFindingsBanner(videoId, dayIdx, block) {
+  const findings = _dayFindingsFor(videoId, dayIdx);
+  if (!findings.length) return null;
+  const box = document.createElement("div");
+  box.className = "mb-2 text-xs text-amber-800 bg-amber-100 border border-amber-200 rounded-lg px-3 py-2";
+  const allProblems = findings.flatMap((f) => f.problems);
+  box.innerHTML = `<div>⚠️ ${escapeHtml(allProblems.join("; "))}</div>`;
+  if (findings.some((f) => f.fixable)) {
+    box.appendChild(buildFixControl(
+      () => {
+        const preview = computeDaySplitPreview(videoId, dayIdx);
+        if (!preview) return null;
+        const names = preview.movedStops.map((s) => s.name).join(", ");
+        return `Move ${names} to a new Day ${DATA[videoId].days.length + 1}.`;
+      },
+      () => {
+        const preview = computeDaySplitPreview(videoId, dayIdx);
+        if (!preview) return;
+        const days = DATA[videoId].days;
+        days.push({ day: days.length + 1, label: `Day ${days.length + 1}`, stops: [] });
+        _renumberDays(videoId);
+        const daysWrapEl = block.closest(".days-wrap");
+        if (!daysWrapEl) return;
+        _rebuildDaysWrap(videoId, daysWrapEl);
+        const destDayIdx = DATA[videoId].days.length - 1;
+        preview.movedStops.forEach((stop) => {
+          const destStops = DATA[videoId].days[destDayIdx].stops;
+          _moveStopTo(videoId, stop, destDayIdx, destStops.length, daysWrapEl);
+        });
+        const card = daysWrapEl.closest(".bento-card");
+        if (card) doAIQualityCheck(videoId, card);
+      },
+    ));
+  }
+  return box;
 }
 
 function _rebuildStopsWrap(videoId, dayIdx, block) {
@@ -1549,26 +1980,8 @@ function buildDayBlock(videoId, dayIdx) {
   block.appendChild(stopsWrap);
   _rebuildStopsWrap(videoId, dayIdx, block);
 
-  // Dec 23 2026 (Gerry) — drop target for drag-and-drop reordering,
-  // including dragging a stop in from a DIFFERENT day's block; _moveStopTo
-  // locates the dragged stop fresh by object reference, so it doesn't
-  // matter which day it started in.
-  stopsWrap.addEventListener("dragover", (e) => {
-    if (!_draggedStop || _draggedStop.videoId !== videoId) return;
-    e.preventDefault();
-    stopsWrap.classList.add("drop-target-active");
-  });
-  stopsWrap.addEventListener("dragleave", (e) => {
-    if (e.target === stopsWrap) stopsWrap.classList.remove("drop-target-active");
-  });
-  stopsWrap.addEventListener("drop", (e) => {
-    if (!_draggedStop || _draggedStop.videoId !== videoId) return;
-    e.preventDefault();
-    stopsWrap.classList.remove("drop-target-active");
-    const destIndex = _dropIndexForY(stopsWrap, e.clientY);
-    _moveStopTo(videoId, _draggedStop.stop, dayIdx, destIndex, block.parentElement);
-    _draggedStop = null;
-  });
+  const dayFindingsBanner = buildDayFindingsBanner(videoId, dayIdx, block);
+  if (dayFindingsBanner) block.appendChild(dayFindingsBanner);
 
   const warningEl = document.createElement("div");
   warningEl.className = "day-distance-warning hidden text-xs text-amber-700 bg-amber-100 rounded-lg px-3 py-2 mt-2";
@@ -1674,16 +2087,15 @@ function buildDayBlock(videoId, dayIdx) {
   return block;
 }
 
-// Dec 23 2026 (Gerry) — redesigned as a compact single line (drag handle,
-// ↑↓ arrows, name, quarter/area, ⚠️ if a problem, quick remove, expand
-// chevron); clicking it opens the full field editor, with the
-// rarely-touched fields (photo URL, transfer note, maps override, tip)
-// tucked behind a second "More" disclosure inside that. Takes the stop
-// OBJECT, not an index — see _locateStop above.
+// Dec 23 2026 (Gerry) — redesigned as a compact single line (↑↓ arrows,
+// name, quarter/area, ⚠️ if a problem, quick remove, expand chevron);
+// clicking it opens the full field editor, with the rarely-touched
+// fields (photo URL, transfer note, maps override, tip) tucked behind a
+// second "More" disclosure inside that. Takes the stop OBJECT, not an
+// index — see _locateStop above.
 function buildStopRow(videoId, stop) {
   const row = document.createElement("div");
   row.className = "stop-row";
-  row.draggable = true;
 
   const catOptions = CATEGORIES.map((c) => `<option value="${c}" ${c === stop.category ? "selected" : ""}>${c}</option>`).join("");
   const loc0 = _locateStop(videoId, stop);
@@ -1694,17 +2106,16 @@ function buildStopRow(videoId, stop) {
   const collapsed = document.createElement("div");
   collapsed.className = "stop-row-collapsed";
   collapsed.innerHTML = `
-    <span class="drag-handle" title="Drag to reorder — within or between days">⠿</span>
     <span class="stop-reorder-arrows">
       <button type="button" class="stop-move-up" title="Move up" ${isFirst ? "disabled" : ""}>▲</button>
       <button type="button" class="stop-move-down" title="Move down" ${isLast ? "disabled" : ""}>▼</button>
     </span>
     <span class="stop-warn-icon ${_stopHasWarning(stop) ? "" : "hidden"}" title="${escapeHtml(_stopWarningReason(stop))}">⚠️</span>
-    <span class="stop-row-name ${hasName ? "" : "is-untitled"}">${hasName ? escapeHtml(stop.name) : "(untitled stop)"}</span>
+    <span class="stop-row-name ${hasName ? "" : "is-untitled"}">${hasName ? `${stopTypeEmoji(stop)} ${escapeHtml(stop.name)}` : "(untitled stop)"}</span>
     <span class="stop-row-area">${escapeHtml(stop.area_label || "")}</span>
-    <select class="stop-day-move-select" title="Премести в друг ден">
-      ${DATA[videoId].days.map((d, di) => `<option value="${di}" ${loc0 && loc0.dayIdx === di ? "selected" : ""}>Ден ${d.day}</option>`).join("")}
-      <option value="new">+ Нов ден</option>
+    <select class="stop-day-move-select" title="Move to another day">
+      ${DATA[videoId].days.map((d, di) => `<option value="${di}" ${loc0 && loc0.dayIdx === di ? "selected" : ""}>Day ${d.day}</option>`).join("")}
+      <option value="new">+ New day</option>
     </select>
     <button type="button" class="stop-row-remove-quick" title="Remove">${xIconSvg()}</button>
     <span class="stop-row-chevron">▾</span>
@@ -1712,12 +2123,10 @@ function buildStopRow(videoId, stop) {
   row.appendChild(collapsed);
 
   // Dec 23 2026 round 4 (Gerry: drag-and-drop between days doesn't work
-  // for her in Chrome/Mac — the dropdown is now the RELIABLE primary way
-  // to move a stop to a different day; drag is left in place for anyone
-  // it does work for, but nothing here depends on it anymore). Always
-  // appends to the END of the destination day — matches how a dragged
-  // stop lands today (_dropIndexForY), and she can reorder within the
-  // day afterward with the ↑↓ arrows.
+  // for her in Chrome/Mac) / round 7 (Dec 24 2026: drag-and-drop removed
+  // entirely — this dropdown is now the ONLY way to move a stop to a
+  // different day). Always appends to the END of the destination day;
+  // she can reorder within the day afterward with the ↑↓ arrows.
   const dayMoveSelect = collapsed.querySelector(".stop-day-move-select");
   dayMoveSelect.addEventListener("click", (e) => e.stopPropagation());
   dayMoveSelect.addEventListener("change", (e) => {
@@ -1745,19 +2154,16 @@ function buildStopRow(videoId, stop) {
 
   const details = document.createElement("div");
   details.className = "stop-row-details hidden";
-  // Dec 23 2026 (Gerry: "don't let a wrong place slip in silently") —
-  // places.py flags a stop whose Places match was resolved via the
-  // raw-fallback (nothing plausibly name-matched Google's own top
-  // result was used anyway) — see Stop.match_uncertain's docstring.
-  // Shown as a visible banner, not just the collapsed row's ⚠️ hover
-  // title, since this is a real "might be the wrong business" risk.
-  const uncertainMatchHtml = stop.match_uncertain
-    ? `<div class="mb-3 text-xs text-amber-800 bg-amber-100 border border-amber-200 rounded-lg px-3 py-2">
-         ⚠️ Uncertain match — check this place. Google returned "${escapeHtml(stop.matched_google_name || "?")}", which didn't clearly match the name on file.
-       </div>`
-    : "";
+  // Dec 24 2026 (Gerry: "Всяка забележка от AI Check да е и под самата
+  // спирка") — this used to be a one-off banner just for match_uncertain
+  // (Dec 23 2026: "don't let a wrong place slip in silently"); now every
+  // AI Check finding for this stop (missing coords/photo, uncertain
+  // match, generic name, centroid outlier) shows here the same way, via
+  // buildStopFindingsBanner — a placeholder slot gets swapped for the
+  // real (event-wired) banner node right after details.innerHTML is set,
+  // since it needs a live DOM node, not an HTML string.
   details.innerHTML = `
-    ${uncertainMatchHtml}
+    <div class="stop-findings-slot"></div>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3 mt-3">
       <div class="md:col-span-2"><label class="field-label">Name</label><input class="stop-name" value="${escapeHtml(stop.name)}"></div>
       <div><label class="field-label">Category</label><select class="stop-category">${catOptions}</select></div>
@@ -1806,11 +2212,15 @@ function buildStopRow(videoId, stop) {
       <button class="pill-btn pill-red btn-interactive delete-stop-btn text-xs">${xIconSvg()}<span>Remove</span></button>
     </div>
   `;
+  const findingsBanner = buildStopFindingsBanner(videoId, stop);
+  const findingsSlot = details.querySelector(".stop-findings-slot");
+  if (findingsBanner) findingsSlot.replaceWith(findingsBanner);
+  else findingsSlot.remove();
   row.appendChild(details);
 
   // ── Expand/collapse the details panel ──
   collapsed.addEventListener("click", (e) => {
-    if (e.target.closest(".stop-move-up, .stop-move-down, .stop-row-remove-quick, .drag-handle")) return;
+    if (e.target.closest(".stop-move-up, .stop-move-down, .stop-row-remove-quick")) return;
     const willOpen = details.classList.contains("hidden");
     details.classList.toggle("hidden");
     row.classList.toggle("is-open", willOpen);
@@ -1866,18 +2276,9 @@ function buildStopRow(videoId, stop) {
   collapsed.querySelector(".stop-row-remove-quick").addEventListener("click", (e) => { e.stopPropagation(); doRemove(); });
   details.querySelector(".delete-stop-btn").addEventListener("click", doRemove);
 
-  // ── Drag and drop (HTML5 DnD — no library) ──
-  row.addEventListener("dragstart", (e) => {
-    _draggedStop = { videoId, stop };
-    row.classList.add("dragging");
-    e.dataTransfer.effectAllowed = "move";
-    try { e.dataTransfer.setData("text/plain", ""); } catch (_) { /* some browsers require data to be set */ }
-  });
-  row.addEventListener("dragend", () => {
-    row.classList.remove("dragging");
-    _draggedStop = null;
-    document.querySelectorAll(".stops-wrap.drop-target-active").forEach((el) => el.classList.remove("drop-target-active"));
-  });
+  // Dec 24 2026 (Gerry: "Влаченето между дните не работи при мен — махни
+  // дръжката") — HTML5 drag-and-drop removed entirely (see below for the
+  // one reliable way to move a stop between days now: the dropdown).
 
   // ── Field bindings (unchanged behavior from before the redesign) ──
   details.querySelector(".stop-tip-presets").addEventListener("change", (e) => {

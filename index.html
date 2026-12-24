@@ -2499,6 +2499,50 @@
     div.textContent = str == null ? '' : String(str);
     return div.innerHTML;
   }
+
+  // Dec 24 2026 (Gerry: "Пред името на всяка спирка емоджи по вида от
+  // Google" — same emoji on the public route page as in the admin
+  // editor) — maps Google's own place-type label (places.py's
+  // _place_type_display/_place_type_fallback — e.g. "Pizza restaurant",
+  // "Art museum", "Church") to one representative emoji.
+  // Keyword/substring based, not an exact lookup table: Google's own
+  // display label is free-text and varies widely ("Italian restaurant"
+  // vs "Steakhouse" vs plain "Restaurant" should all read as 🍽️). Falls
+  // back to the stop's own category when place_type is empty.
+  //
+  // DUPLICATED in admin.html so both show the same emoji per stop — no
+  // shared JS module between the two single-file apps, so keep both
+  // copies in sync if this list changes.
+  const _STOP_EMOJI_RULES = [
+    [["pizza"], "🍕"],
+    [["bakery", "breakfast", "pastry", "patisserie"], "🥐"],
+    [["cafe", "café", "coffee"], "☕"],
+    [["gelato", "ice cream", "ice-cream"], "🍦"],
+    [["bar", "rooftop", "pub", "night club", "nightclub", "lounge", "speakeasy", "cocktail", "wine bar"], "🍸"],
+    [["restaurant", "trattoria", "osteria", "eatery", "diner", "steakhouse", "bistro", "noodle", "sushi", "pizzeria"], "🍽️"],
+    [["museum", "gallery"], "🏛️"],
+    [["church", "cathedral", "basilica", "chapel", "mosque", "synagogue", "temple", "place of worship"], "⛪"],
+    [["ruins", "monument", "landmark", "historic", "archaeological", "castle", "palace", "fort", "amphitheat"], "🏛️"],
+    [["park", "garden", "square", "plaza"], "🌳"],
+    [["beach", "lido"], "🏖️"],
+    [["viewpoint", "observation", "lookout", "panorama", "scenic"], "🌅"],
+    [["market", "bazaar"], "🧺"],
+    [["shop", "mall", "boutique", "store"], "🛍️"],
+    [["hotel", "lodging", "resort", "hostel", "guesthouse", "b&b"], "🏨"],
+  ];
+  function stopTypeEmoji(stop) {
+    const t = ((stop && stop.place_type) || "").toLowerCase();
+    for (const [keywords, emoji] of _STOP_EMOJI_RULES) {
+      if (keywords.some((kw) => t.includes(kw))) return emoji;
+    }
+    if (!stop) return "📍";
+    if (stop.category === "hotel") return "🏨";
+    if (stop.category === "beach") return "🏖️";
+    if (stop.category === "food") return "🍽️";
+    if (stop.category === "sight") return "🏛️";
+    return "📍";
+  }
+
   // Picks a themed emoji for one Tips & Tricks tip based on its content —
   // keyword-matched client-side rather than a second AI field, so the
   // fact-accuracy of travel_tips itself (ai_analyzer._TRAVEL_TIPS_SYSTEM's
@@ -4075,7 +4119,7 @@
             ${creatorHandle && !isDescriptionNotName ? `<span class="text-[11px] text-gray-400">·</span><span class="inline-flex items-center gap-1 text-[11px] text-[#085041]"><i data-lucide="star" class="w-3 h-3"></i>${escapeHtml(creatorHandle)}'s pick</span>` : ''}
             ${isDescriptionNotName ? '<span class="text-[10px] font-semibold uppercase tracking-wide text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">Similar match, not confirmed</span>' : ''}
           </div>
-          <div class="text-sm font-medium mb-1">${stop.name}</div>
+          <div class="text-sm font-medium mb-1">${stopTypeEmoji(stop)} ${stop.name}</div>
           ${stop.property_type || stop.area_label ? `<div class="text-xs text-gray-500 mb-1">${[stop.property_type, stop.area_label].filter(Boolean).map(escapeHtml).join(' · ')}</div>` : ''}
           <div class="text-xs text-gray-500 mb-1.5">${stop.description}</div>
           ${renderStopFactsHtml(stop)}
@@ -4109,7 +4153,7 @@
       <div class="p-5">
         <div class="flex items-start gap-2 mb-1">
           <i data-lucide="${cfg.icon}" class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:${cfg.color}"></i>
-          <div class="text-sm font-medium leading-snug">${stop.name}</div>
+          <div class="text-sm font-medium leading-snug">${stopTypeEmoji(stop)} ${stop.name}</div>
         </div>
         <div class="text-[10px] text-gray-400 mb-1">Tap to open in Maps</div>
         <div class="text-[10px] uppercase tracking-wide font-medium flex items-center gap-1.5 flex-wrap" style="color:${cfg.color}">

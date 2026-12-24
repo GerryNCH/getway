@@ -243,7 +243,7 @@ You'll get the creator's own narration transcript for a travel video, and the it
 
 Task 1 — MISSING PLACES: does the transcript clearly name a specific real place (a restaurant, bar, cafe, shop, attraction — not a generic category) that ISN'T already one of the stops below? Match loosely — "Mary Microforno" and "Mary's Micro Bar" are the same place, don't flag it as missing. Only flag a place specific enough that someone could search for it by name; never flag a vague mention ("grabbed a coffee somewhere", "a cute little shop"). For each missing place, also give place_type_hint (what KIND of place it is, in 1-3 words — "micro bar and bakery", "rooftop bar", "gelato shop" — whatever the transcript's own wording suggests) and area_hint (the neighbourhood/district/area it's in, ONLY if the transcript or on-screen text actually names one — otherwise leave it "") — these help a human searching Google Maps find the RIGHT branch of a place, not a same-named one elsewhere in the city.
 
-Task 2 — DAY ORDER: for each day, does anything in the stop order clearly not make sense for a real day out — e.g. a bar/rooftop/nightlife stop scheduled before a daytime sightseeing stop? Only flag a CLEAR mismatch; most days have no issue here — leave it out rather than guess.
+Task 2 — DAY ORDER: GetWay deliberately schedules bar/rooftop/nightlife stops at the END of each day, after the sightseeing — that is the INTENDED, correct order, never a problem to flag. Only flag a day's order if the TRANSCRIPT itself describes the creator visiting things in a clearly different sequence than the stops are listed in (e.g. the creator narrates visiting a sight in the afternoon right before a specific named lunch stop, but the stops list has them the other way around) — a real contradiction with what the video actually shows, not a generic "bars shouldn't come first" guess. Most days have no issue here — leave it out rather than guess.
 
 Reply with ONLY a JSON object, no preamble, no markdown fences:
 {
@@ -265,7 +265,24 @@ def _haiku_video_compare_findings(itinerary: Itinerary, transcript_text: str) ->
     ALL wouldn't be on a "here's what I dropped" list either, so the same
     gap would just repeat. This is a fresh, independent read of the
     transcript, every time the check runs. Also flags a day whose stop
-    order doesn't make sense (e.g. a bar before a daytime sight).
+    order clearly contradicts what the transcript itself describes.
+
+    Dec 24 2026 fix (Gerry: this flagged Baths of Caracalla as needing to
+    move AFTER the day's bars — backwards from what she actually wanted):
+    the prompt used to tell Haiku to flag "a bar before a daytime sight"
+    as a generic category heuristic, with no idea that
+    ai_analyzer.enforce_day_pacing_cap already deliberately moves
+    bars/rooftops to the END of every day by policy (round 2, Dec 23
+    2026) — so a correctly-reordered day (sight, sight, bar) was read as
+    the WRONG order and flagged to be "fixed" back to the one thing it
+    must never become. The prompt below now states that policy
+    explicitly and only asks Haiku to flag an order that contradicts the
+    TRANSCRIPT's own described sequence of events, not a generic
+    category-based guess. This finding has no computed "Fix" action in
+    the admin panel (see ai_quality_check's stop_findings/day_findings
+    vs. this) — it's Haiku's free-text judgment with no structured
+    before/after to safely auto-apply, so it's shown for Gerry's own
+    review only, same as day_distance/single_stop_day findings.
 
     Returns ([], [], 0.0) on any failure, or when transcript_text is empty
     (nothing stored for this route — see the transcript_text DB
@@ -488,8 +505,22 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
           "issues": [str, ...],
           "suggestions": [str, ...],
           "missing_places": [{"name": str, "reason": str, "place_type_hint": str, "area_hint": str}, ...],
+          "stop_findings": [{"day": int, "stop_number": int, "name": str, "problems": [str], "fixable": bool}, ...],
+          "day_findings": [{"day": int, "problems": [str], "fixable": bool}, ...],
           "cost_usd": float,
         }
+
+    stop_findings/day_findings (Dec 24 2026, Gerry: show each finding
+    inline under its own stop + a "Fix" button that previews the exact
+    change before applying) are a STRUCTURED, redundant view of the same
+    data already flattened into issues/suggestions above — issues/
+    suggestions stay exactly as before for anything still reading those
+    as plain strings. "fixable" means the admin panel can offer a
+    deterministic preview-then-confirm action for this finding (re-search
+    Places for a stop finding; split the day for an overloaded-day
+    finding) — False means it's Gerry's own judgment call with nothing
+    safe to auto-compute (day_distance, single_stop_day, Haiku's
+    transcript-order findings).
 
     Status thresholds: good 80-100, needs_attention 50-79, poor under 50.
 
@@ -529,18 +560,22 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
 
         # Merge every per-stop/per-day dict into one — stop_number 0 is
         # never a real stop, so whole-day findings (day_distance,
-        # single_stop) can't collide with per-stop ones; per-stop dicts
-        # (deterministic, centroid, haiku) CAN collide with each other for
-        # the same stop, and do get combined below.
+        # single_stop, overloaded) can't collide with per-stop ones.
+        # Dec 24 2026 fix: the three day-level sources used to just
+        # OVERWRITE each other at the same (day, 0) key instead of
+        # combining — a day that was e.g. both overloaded AND spanned too
+        # much distance silently lost whichever finding was merged in
+        # first. Now additive, same as centroid/haiku already were below.
         merged: dict = {}
         for key, entry in det_findings.items():
             merged[key] = dict(entry)
-        for key, entry in day_distance_findings.items():
-            merged[key] = dict(entry)
-        for key, entry in single_stop_findings.items():
-            merged[key] = dict(entry)
-        for key, entry in overloaded_day_findings.items():
-            merged[key] = dict(entry)
+        for day_source in (day_distance_findings, single_stop_findings, overloaded_day_findings):
+            for key, entry in day_source.items():
+                if key in merged:
+                    merged[key]["problems"] += entry["problems"]
+                    merged[key]["deduction"] += entry["deduction"]
+                else:
+                    merged[key] = dict(entry)
         for key, entry in centroid_findings.items():
             if key in merged:
                 merged[key]["problems"] += entry["problems"]
@@ -556,25 +591,64 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
             else:
                 merged[key] = entry
 
+        # Dec 24 2026 (Gerry: "Fix" button per finding, Confirm before
+        # applying anything) — only an overloaded-day finding has a safe,
+        # deterministic corrective action: split the day, using the SAME
+        # block/bars-to-the-end logic as ai_analyzer.enforce_day_pacing_cap,
+        # computed client-side in admin.html (it already has everything
+        # it needs in the editor's own DATA object — no extra backend call
+        # or cost). day_distance/single_stop_day are explicitly "flag for
+        # Gerry's judgment, never auto-fixed" per this module's own
+        # docstring, so those never get a fix action even sharing a day
+        # with an overloaded-day finding. Every PER-STOP finding (missing
+        # coordinates/photo, uncertain match, generic name, centroid
+        # outlier) gets the same fix action: re-search Google Places for
+        # this stop and let Gerry confirm the right candidate — one
+        # mechanism covers every stop-level problem category since all of
+        # them boil down to "the matched place might not be right."
+        fixable_day_keys = set(overloaded_day_findings.keys())
+
         issues: list[str] = []
         suggestions: list[str] = []
+        stop_findings: list[dict] = []
+        day_findings: list[dict] = []
         deduction = 0
 
         for (day, stop_num), entry in sorted(merged.items()):
             deduction += entry["deduction"]
-            issues.append(f"Day {day}, Stop {stop_num}: '{entry['name']}' — {', '.join(entry['problems'])}")
-            if entry.get("suggestion"):
-                suggestions.append(entry["suggestion"])
+            if stop_num == 0:
+                issues.append(f"Day {day}: {', '.join(entry['problems'])}")
+                suggestions.append(entry.get("suggestion") or f"Day {day}: {', '.join(entry['problems'])}")
+                day_findings.append({
+                    "day": day,
+                    "problems": entry["problems"],
+                    "fixable": (day, stop_num) in fixable_day_keys,
+                })
             else:
-                suggestions.append(f"Fix '{entry['name']}': {', '.join(entry['problems'])}")
+                issues.append(f"Day {day}, Stop {stop_num}: '{entry['name']}' — {', '.join(entry['problems'])}")
+                if entry.get("suggestion"):
+                    suggestions.append(entry["suggestion"])
+                else:
+                    suggestions.append(f"Fix '{entry['name']}': {', '.join(entry['problems'])}")
+                stop_findings.append({
+                    "day": day,
+                    "stop_number": stop_num,
+                    "name": entry["name"],
+                    "problems": entry["problems"],
+                    "fixable": True,
+                })
 
         # Order problems are day-level, like day_distance/single_stop —
-        # just sourced from Haiku's judgment instead of pure math, so they
-        # read naturally into the same issues/suggestions lists.
+        # just sourced from Haiku's free-text judgment instead of pure
+        # math or a structured rule, so there's no safe before/after to
+        # compute a "Fix" action from (see _haiku_video_compare_findings'
+        # docstring) — shown for Gerry's own review only, same as
+        # day_distance/single_stop_day.
         for op in order_problems:
             deduction += 6
             issues.append(f"Day {op['day']}: {op['note']}")
             suggestions.append(f"Review Day {op['day']}'s stop order: {op['note']}")
+            day_findings.append({"day": op["day"], "problems": [op["note"]], "fixable": False})
 
         # Missing places aren't a problem with an existing stop — nothing
         # to point `issues` at yet — so they get their own top-level list
@@ -596,6 +670,8 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
             "issues": issues,
             "suggestions": suggestions,
             "missing_places": missing_places,
+            "stop_findings": stop_findings,
+            "day_findings": day_findings,
             "cost_usd": round(cost_usd, 6),
         }
     except Exception as e:
@@ -606,5 +682,7 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
             "issues": [f"AI quality check failed to run: {e}"],
             "suggestions": ["Check the route manually — the automatic check crashed."],
             "missing_places": [],
+            "stop_findings": [],
+            "day_findings": [],
             "cost_usd": 0.0,
         }

@@ -272,6 +272,18 @@ class Itinerary(BaseModel):
                             # the DB's `url` column so the frontend can always
                             # link back to the source video, regardless of
                             # which endpoint loaded the route.
+    extra_source_urls: list[str] = []  # Dec 24 2026 round 10 (Gerry: "Маршрут
+                            # от няколко видеа") — URLs of any OTHER same-
+                            # creator videos whose stops were merged into
+                            # this route via the admin's "Add stops from
+                            # another video" picker. Public-facing (unlike
+                            # the merged videos' transcripts, kept
+                            # admin-dict-only — see database.save_route_transcript)
+                            # because index.html's byline needs it to show
+                            # "Built by GetWay from @handle's videos" (plural)
+                            # once this has 1+ entries. Empty for every
+                            # single-video route, which is still the vast
+                            # majority.
     summary: str = ""  # 2-3 sentence intro: what makes the destination
                         # special + what this particular route covers.
                         # Empty for itineraries cached before this field
@@ -448,6 +460,24 @@ class VisibilityIn(BaseModel):
     button because it means something different from a visibility level.
     """
     state: str   # "draft" | "link_only" | "published"
+
+
+class CoverPhotoIn(BaseModel):
+    """Dec 24 2026 round 10 (Gerry) — the admin panel's "Change cover photo" picker: one of the 6 candidates GET /admin/cover-photo-candidates returned, picked and sent back as-is."""
+    url: str
+    attribution: Optional[UnsplashAttribution] = None
+    download_location: str = ""
+
+
+class SourceVideoIn(BaseModel):
+    """Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа") — POST /admin/add-source-video/{video_id}: the second video's own URL, recorded on the route so the public byline can say "from @handle's videos" (plural)."""
+    url: str
+
+
+class AppendTranscriptIn(BaseModel):
+    """Dec 24 2026 round 10 (Gerry: "Пази и транскриптите им за AI Check") — POST /admin/append-transcript/{video_id}: the merged video's transcript, appended (not overwritten) onto the route's existing transcript_text."""
+    transcript_text: str
+    source_url: str = ""
 
 
 class SiteSettings(BaseModel):

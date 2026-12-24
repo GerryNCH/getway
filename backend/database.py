@@ -423,6 +423,17 @@ def init_db() -> None:
             # Existing rows start empty (nothing was kept for them) — only
             # a future "Generate again" backfills this for an old route.
             conn.execute("ALTER TABLE itineraries ADD COLUMN transcript_text TEXT DEFAULT ''")
+        if "extra_source_urls_json" not in existing_cols:
+            # Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа" —
+            # multi-video routes, merged via the admin's new "Add stops
+            # from another video" picker). URLs of any OTHER same-creator
+            # videos whose stops got merged into this route — see
+            # models.py's Itinerary.extra_source_urls for why this is
+            # public-facing (unlike the merged videos' transcripts,
+            # appended to transcript_text below instead). Existing rows
+            # start empty — every route is still single-video until an
+            # admin explicitly merges a second one in.
+            conn.execute("ALTER TABLE itineraries ADD COLUMN extra_source_urls_json TEXT DEFAULT '[]'")
 
         # Migration: stop_cache gained lat/lng (so a cache hit can restore
         # the stop's map pin, not just its photo — previously only a fresh
@@ -977,6 +988,7 @@ def get_itinerary(video_id: str) -> Itinerary | None:
         duration=row["duration"],
         days=days,
         source_url=row["url"] or "",
+        extra_source_urls=json.loads(row["extra_source_urls_json"] or "[]"),
         summary=row["summary"] or "",
         creator_handle=row["creator_handle"] or "",
         price_category=row["price_category"] or "",
@@ -1148,7 +1160,7 @@ def save_regenerated_itinerary(video_id: str, itinerary: Itinerary, pipeline_ver
                    car_rental_attribution_json = ?, fun_fact = ?,
                    travel_tips_json = ?, fun_facts_json = ?,
                    destination_country = ?, destination_country_code = ?,
-                   pipeline_version = ?
+                   pipeline_version = ?, extra_source_urls_json = ?
                WHERE video_id = ?""",
             (
                 itinerary.destination,
@@ -1171,6 +1183,15 @@ def save_regenerated_itinerary(video_id: str, itinerary: Itinerary, pipeline_ver
                 itinerary.destination_country,
                 itinerary.destination_country_code,
                 pipeline_version,
+                # Dec 24 2026 round 10: "Generate again" re-runs the
+                # pipeline on the ORIGINAL single source video only — any
+                # second video previously merged in via "Add stops from
+                # another video" has no part in this fresh result, so its
+                # URL (and the byline's "videos" plural it drove) must not
+                # survive a regenerate. transcript_text is deliberately
+                # NOT reset here (handled by this function's caller — see
+                # _finish_regeneration — which already manages that column).
+                "[]",
                 video_id,
             ),
         )
@@ -1330,6 +1351,7 @@ def _row_to_admin_dict(row: sqlite3.Row) -> dict:
         "days": json.loads(row["days_json"]),
         "summary": row["summary"] or "",
         "hero_photo_url": row["hero_photo_url"] or "",
+        "hero_attribution": json.loads(row["hero_attribution_json"]) if row["hero_attribution_json"] else None,
         "gallery_photo_urls": json.loads(row["gallery_photo_urls_json"] or "[]"),
         "status": row["status"] or "pending",
         "created_at": row["created_at"],
@@ -1352,6 +1374,7 @@ def _row_to_admin_dict(row: sqlite3.Row) -> dict:
         "pending_regeneration": json.loads(row["pending_regeneration_json"]) if row["pending_regeneration_json"] else None,
         "is_private": bool(row["is_private"]),
         "creator_joined": bool(row["creator_joined"]),
+        "extra_source_urls": json.loads(row["extra_source_urls_json"] or "[]"),
     }
 
 
@@ -1413,6 +1436,61 @@ def get_route_transcript(video_id: str) -> str:
             "SELECT transcript_text FROM itineraries WHERE video_id = ?", (video_id,)
         ).fetchone()
     return (row["transcript_text"] or "") if row else ""
+
+
+def append_route_transcript(video_id: str, extra_transcript: str, source_url: str = "") -> bool:
+    """
+    Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа ... Пази и
+    транскриптите им за AI Check") — unlike save_route_transcript (which
+    OVERWRITES, used when the pipeline re-runs on the SAME single source
+    video), this APPENDS a second video's transcript onto the first's, so
+    a later AI Check (quality_check.ai_quality_check's transcript_text
+    param) can cross-check EVERY merged video's narration against the
+    route, not just the original one. A blank `extra_transcript` (the
+    merged video had no transcript either) is still a no-op-safe call —
+    nothing is appended, matching save_route_transcript's own "empty is
+    fine" stance. Returns False if video_id doesn't exist.
+    """
+    with _conn() as conn:
+        row = conn.execute("SELECT transcript_text FROM itineraries WHERE video_id = ?", (video_id,)).fetchone()
+        if not row:
+            return False
+        if not extra_transcript:
+            return True  # nothing to append — same "empty is fine" stance as save_route_transcript
+        existing = row["transcript_text"] or ""
+        separator = f"\n\n--- Transcript from {source_url or 'another video'} ---\n\n" if existing else ""
+        cur = conn.execute(
+            "UPDATE itineraries SET transcript_text = ? WHERE video_id = ?",
+            (existing + separator + extra_transcript, video_id),
+        )
+    return cur.rowcount > 0
+
+
+def add_source_video(video_id: str, url: str) -> bool:
+    """
+    Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа" — the admin's
+    "Add stops from another video" picker) — appends `url` to this
+    route's extra_source_urls (see models.py's Itinerary.extra_source_urls
+    for why this is a separate, immediate-persist write rather than
+    going through the general editor's "Save changes" PUT: it must be
+    public-facing the moment the admin confirms the merge, since
+    index.html's byline pluralization reads it straight from the public
+    /itinerary/{video_id} response). Idempotent — adding the same URL
+    twice is a no-op, not a duplicate entry. Returns False if video_id
+    doesn't exist.
+    """
+    with _conn() as conn:
+        row = conn.execute("SELECT extra_source_urls_json FROM itineraries WHERE video_id = ?", (video_id,)).fetchone()
+        if not row:
+            return False
+        urls = json.loads(row["extra_source_urls_json"] or "[]")
+        if url not in urls:
+            urls.append(url)
+        cur = conn.execute(
+            "UPDATE itineraries SET extra_source_urls_json = ? WHERE video_id = ?",
+            (json.dumps(urls), video_id),
+        )
+    return cur.rowcount > 0
 
 
 def save_destination_country(video_id: str, name: str, code: str) -> bool:
@@ -1896,6 +1974,28 @@ def update_summary_only(video_id: str, summary: str) -> bool:
         cur = conn.execute(
             "UPDATE itineraries SET summary = ? WHERE video_id = ?",
             (summary, video_id),
+        )
+    return cur.rowcount > 0
+
+
+def set_hero_photo(video_id: str, url: str, attribution: dict | None) -> bool:
+    """
+    Dec 24 2026 round 10 (Gerry: admin panel's "Change cover photo" picker)
+    — sets hero_photo_url AND hero_attribution_json together, atomically,
+    the moment the admin picks one of the 6 suggested Unsplash candidates.
+    Narrow and immediate-persist, same pattern as update_summary_only
+    above — deliberately separate from update_itinerary_content (the
+    general editor "Save changes" path), which has never touched
+    hero_attribution_json at all (a pre-existing gap: pasting a photo URL
+    there changes hero_photo_url but silently leaves the OLD photo's
+    attribution in place) — fixing that path too is out of scope for this
+    round; this function exists so the NEW picker never has that problem
+    in the first place. Returns False if video_id doesn't exist.
+    """
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE itineraries SET hero_photo_url = ?, hero_attribution_json = ? WHERE video_id = ?",
+            (url, json.dumps(attribution) if attribution else None, video_id),
         )
     return cur.rowcount > 0
 

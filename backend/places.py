@@ -1713,14 +1713,17 @@ def _attribution_from_candidate(c: dict) -> UnsplashAttribution:
     )
 
 
-def _trigger_unsplash_download(c: dict) -> None:
+def trigger_unsplash_download_url(download_location: str) -> None:
     """
-    Fires Unsplash's required "download" tracking event for a photo that's
-    actually being used (not just browsed in search results) — part of
-    their API guidelines for Production access. Best-effort: this should
-    never block or fail the actual response to the user.
+    Fires Unsplash's required "download" tracking event given a photo's
+    own download_location URL directly — the shared implementation
+    _trigger_unsplash_download (below) uses when it already has the raw
+    candidate dict, and main.py's /admin/set-cover-photo uses directly
+    when the admin panel sends back just the URL it was given earlier
+    (see get_cover_photo_candidates — round-tripping the whole raw
+    candidate to the frontend and back isn't worth it for one string).
+    Best-effort: this should never block or fail the caller's response.
     """
-    download_location = (c.get("links") or {}).get("download_location")
     if not download_location or not UNSPLASH_ACCESS_KEY:
         return
     try:
@@ -1731,6 +1734,11 @@ def _trigger_unsplash_download(c: dict) -> None:
         )
     except Exception as e:
         print(f"[Unsplash] Download-tracking ping failed (non-fatal): {type(e).__name__}: {e}")
+
+
+def _trigger_unsplash_download(c: dict) -> None:
+    """Fires the download ping for a photo that's actually being used (not just browsed in search results) — part of Unsplash's API guidelines for Production access."""
+    trigger_unsplash_download_url((c.get("links") or {}).get("download_location", ""))
 
 
 def best_fresh_unsplash_photo(query: str, used_ids: set | None = None) -> tuple[str, UnsplashAttribution | None]:
@@ -1751,6 +1759,69 @@ def best_fresh_unsplash_photo(query: str, used_ids: set | None = None) -> tuple[
             _trigger_unsplash_download(c)
             return url, _attribution_from_candidate(c)
     return "", None
+
+
+def _destination_country(destination: str) -> str:
+    """
+    Best-effort country name: the part after the LAST comma in a
+    'City, Country' or multi-leg 'A to B, Country' destination string.
+    Returns "" when destination has no comma at all (rare — nearly every
+    destination the AI writes is "City, Country").
+    """
+    parts = destination.split(",")
+    return parts[-1].strip() if len(parts) > 1 else ""
+
+
+# Dec 24 2026 round 10 (Gerry: a Naples route's cover photo came back as a
+# water lily — Unsplash tags a flower cultivar "Naples", and a bare city
+# name, even combined with "beautiful"/"sunset"/"scenic", is ambiguous
+# enough to match it) — require at least one of these words in a
+# candidate's own alt_description/description before it's considered for
+# a destination hero/gallery/cover photo. A candidate with NO description
+# at all is rejected too (can't confirm it's actually a city shot), same
+# as one that's clearly something else entirely.
+_URBAN_SIGNAL_WORDS = (
+    "building", "buildings", "architecture", "street", "streets", "city",
+    "cityscape", "skyline", "rooftop", "rooftops", "bridge", "tower",
+    "cathedral", "church", "plaza", "square", "harbor", "harbour", "port",
+    "downtown", "urban", "town", "houses", "canal", "alley", "facade",
+    "aerial", "panorama", "coastline", "waterfront", "promenade",
+    "old town", "landmark", "monument", "castle", "palace", "village",
+    "boat", "coast", "island", "market", "temple", "mosque",
+)
+
+
+def _looks_urban(candidate: dict) -> bool:
+    text = " ".join(filter(None, [
+        candidate.get("alt_description") or "",
+        candidate.get("description") or "",
+    ])).lower()
+    if not text:
+        return False
+    return any(word in text for word in _URBAN_SIGNAL_WORDS)
+
+
+def _unsplash_query_terms(destination: str) -> tuple[list[str], list[str]]:
+    """
+    Returns (primary_queries, fallback_queries) for a destination's hero/
+    gallery/cover photo search — every query now embeds the disambiguated
+    "{city}, {country} city" pattern (Gerry's round-10 fix) as its base,
+    varied with a travel-photo descriptor for gallery diversity, instead
+    of a bare city name that can collide with an unrelated same-named
+    thing on Unsplash (a flower cultivar, a person, etc.).
+    """
+    city = destination_search_city(destination)
+    country = _destination_country(destination)
+    base = f"{city}, {country} city" if country else f"{city} city"
+    primary = [
+        f"{base} aerial view",
+        f"{base} skyline",
+        f"{base} street",
+        f"{base} landmark",
+        f"{base} architecture",
+    ]
+    fallback = [base, f"{base} travel"]
+    return primary, fallback
 
 
 def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[dict]:
@@ -1782,33 +1853,13 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
         print("[Unsplash] No API key — skipping destination gallery")
         return []
 
-    # Multi-city destinations (e.g. "Cairo & Luxor", "Rome and Florence")
-    # need to be split down to a single clean city name — querying Unsplash
-    # with the full compound string returns few or no results, which starved
-    # the gallery down to 0-1 photos and hid the thumbnail strip entirely.
-    city = destination_search_city(destination)
-
-    # These target generically striking travel photography rather than
-    # city-specific shots — "night skyline" or "waterfront" return nothing
-    # useful for an island/nature destination (e.g. Bali), which is what
-    # starved the gallery down to 2-3 photos instead of 5. "Aerial",
-    # "sunset", "scenic", and "beautiful" are terms photographers tag
-    # constantly across every destination type, so they reliably surface
-    # a full gallery of appealing shots for cities, islands, and nature
-    # destinations alike.
-    queries = [
-        f"{city} aerial view",
-        f"{city} scenic",
-        f"{city} sunset",
-        f"{city} landmark",
-        f"{city} beautiful",
-    ]
-    # Used only to top up the gallery if the specific queries above didn't
-    # collectively return `count` photos (e.g. an obscure destination) —
-    # broad enough to almost always return something, still tied to the
-    # destination rather than falling back to something generic like
-    # "travel", which could return a photo of an unrelated place.
-    fallback_queries = [f"{city} travel", f"{city} view", city]
+    # Dec 24 2026 round 10 (Gerry: Naples' cover photo came back as a
+    # water lily) — every query now embeds "{city}, {country} city" as its
+    # base (see _unsplash_query_terms), disambiguating a bare city name
+    # that can otherwise collide with an unrelated same-named thing on
+    # Unsplash (a flower cultivar, a person, etc.), and each candidate
+    # must also pass _looks_urban below before it's even considered.
+    queries, fallback_queries = _unsplash_query_terms(destination)
 
     # Overlapping queries (e.g. "Cairo aerial view" and "Cairo landmark")
     # very often surface the exact same handful of iconic photos as each
@@ -1833,6 +1884,8 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
     queries_to_try = (queries + fallback_queries)[:sample_query_count]
     for query in queries_to_try:
         for c in _unsplash_candidates(query):
+            if not _looks_urban(c):
+                continue
             cid = c.get("id")
             url = c.get("urls", {}).get("regular")
             if not url or cid in used_ids:
@@ -1858,6 +1911,8 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
             if len(photos) >= count:
                 break
             for c in sorted(_unsplash_candidates(query), key=lambda r: r.get("likes", 0), reverse=True):
+                if not _looks_urban(c):
+                    continue
                 cid = c.get("id")
                 url = c.get("urls", {}).get("regular")
                 if not url or cid in used_ids:
@@ -1903,6 +1958,64 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
     # former.
     database.save_destination_gallery_cache(destination, count, serializable, ttl_days=30 if photos else 0.25)
     return photos
+
+
+def get_cover_photo_candidates(destination: str, count: int = 6) -> list[dict]:
+    """
+    Dec 24 2026 round 10 (Gerry: the admin panel's new "Change cover
+    photo" button) — fresh, UNCACHED set of up to `count` urban Unsplash
+    candidates for one destination, for a human to pick from. Same
+    disambiguated query pattern and _looks_urban filter
+    _get_destination_gallery_unsplash uses for the automatic hero/gallery
+    pick, just returned as full candidates (url + attribution +
+    download_location) instead of auto-selected by likes alone — picking
+    is Gerry's call here, not the algorithm's.
+
+    Deliberately NOT cached (unlike the gallery above): this is a rare,
+    admin-only, interactive action — she may click it again to see a
+    different offering, and should see what Unsplash has RIGHT NOW, not a
+    30-day-old cached set.
+
+    Deliberately does NOT fire Unsplash's required "download" tracking
+    ping here — that only fires once a candidate is actually CHOSEN (see
+    main.py's /admin/set-cover-photo, which receives the picked
+    candidate's own download_location back from the frontend) — showing 6
+    thumbnails to pick from is a search results view, not "using" any one
+    of them yet.
+    """
+    if not UNSPLASH_ACCESS_KEY:
+        return []
+    primary, fallback = _unsplash_query_terms(destination)
+    used_ids: set[str] = set()
+    pool: list[dict] = []
+    for query in primary + fallback:
+        for c in _unsplash_candidates(query, per_page=8):
+            if not _looks_urban(c):
+                continue
+            cid = c.get("id")
+            url = c.get("urls", {}).get("regular")
+            if not url or cid in used_ids:
+                continue
+            used_ids.add(cid)
+            pool.append({
+                "url": url,
+                "likes": c.get("likes", 0),
+                "attribution": _attribution_from_candidate(c),
+                "download_location": (c.get("links") or {}).get("download_location", ""),
+            })
+        if len(pool) >= count * 2:
+            break
+    pool.sort(key=lambda p: p["likes"], reverse=True)
+    chosen = pool[:count]
+    print(f"[Unsplash] Cover photo candidates for '{destination}': {len(chosen)} (sampled {len(pool)} urban candidates)")
+    return [
+        {
+            "url": p["url"],
+            "attribution": p["attribution"].model_dump() if p["attribution"] else None,
+            "download_location": p["download_location"],
+        }
+        for p in chosen
+    ]
 
 
 _WIKIPEDIA_REST_TIMEOUT = 4

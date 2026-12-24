@@ -1225,6 +1225,11 @@ function buildEditorBody(item) {
         </div>
         <input class="itin-field flex-1" data-field="hero_photo_url" value="${escapeHtml(item.hero_photo_url || "")}">
       </div>
+      <div class="flex items-center justify-between gap-2 mt-1">
+        <div class="cover-photo-attribution text-[11px] text-gray-400"></div>
+        <button type="button" class="pill-btn pill-gray btn-interactive text-xs change-cover-photo-btn">${sparklesIconSvg()}<span>Change cover photo</span></button>
+      </div>
+      <div class="cover-photo-picker hidden mt-2 p-3 rounded-xl bg-gray-50 border border-gray-200"></div>
     </div>
   `;
   topRow.querySelectorAll(".itin-field").forEach((el) => {
@@ -1244,11 +1249,39 @@ function buildEditorBody(item) {
     img.classList.add("hidden");
     img.src = url;
   });
+  renderCoverPhotoAttribution(topRow, item);
+  wireCoverPhotoPicker(topRow, item);
   wrap.appendChild(topRow);
 
   const topActionsRow = document.createElement("div");
   topActionsRow.className = "flex flex-wrap gap-2 mb-4";
   wrap.appendChild(topActionsRow);
+
+  // Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа — бутон 'Add
+  // stops from another video'") — toggled open/closed by
+  // wireAddStopsFromVideoPanel below (wired after daysWrap exists, since
+  // "Add selected stops" needs to rebuild it).
+  const addFromVideoBtn = makePillBtn("Add stops from another video", "pill-gray", () => {
+    addFromVideoPanel.classList.toggle("hidden");
+  }, plusIconSvg());
+  addFromVideoBtn.classList.add("text-xs");
+  topActionsRow.appendChild(addFromVideoBtn);
+  if (item.extra_source_urls && item.extra_source_urls.length) {
+    const note = document.createElement("span");
+    note.className = "text-[11px] text-gray-400 self-center";
+    note.textContent = `✓ ${item.extra_source_urls.length} additional video${item.extra_source_urls.length > 1 ? "s" : ""} merged`;
+    topActionsRow.appendChild(note);
+  }
+  const addFromVideoPanel = document.createElement("div");
+  addFromVideoPanel.className = "add-from-video-panel hidden w-full p-3 rounded-xl bg-gray-50 border border-gray-200 mb-4";
+  addFromVideoPanel.innerHTML = `
+    <div class="flex gap-2 items-center">
+      <input class="add-from-video-url flex-1" placeholder="Paste a link to another video by the same creator…">
+      <button type="button" class="pill-btn pill-purple btn-interactive text-xs add-from-video-extract-btn"><span>Extract stops</span></button>
+    </div>
+    <div class="add-from-video-results mt-3"></div>
+  `;
+  wrap.appendChild(addFromVideoPanel);
 
   const summaryWrap = document.createElement("div");
   summaryWrap.className = "mb-4";
@@ -1300,11 +1333,198 @@ function buildEditorBody(item) {
   daysWrap.className = "days-wrap";
   wrap.appendChild(daysWrap);
   _rebuildDaysWrap(item.video_id, daysWrap);
+  wireAddStopsFromVideoPanel(addFromVideoPanel, item, daysWrap);
 
   const saveBtn = makePillBtn("Save changes", "pill-purple", () => doSave(item.video_id, wrap), saveIconSvg());
   topActionsRow.appendChild(saveBtn);
 
   return wrap;
+}
+
+// Dec 24 2026 round 10 (Gerry: "авторът на снимката да се записва
+// правилно") — small read-only caption under the hero preview showing
+// whose photo is currently credited, so it's obvious at a glance whether
+// picking a new cover photo actually updated it. item.hero_attribution
+// is only populated when the photo came from Unsplash (never set for a
+// manually pasted/uploaded URL, which has no attribution to show).
+function renderCoverPhotoAttribution(topRow, item) {
+  const el = topRow.querySelector(".cover-photo-attribution");
+  const attr = item.hero_attribution;
+  el.textContent = attr && attr.photographer_name ? `Photo by ${attr.photographer_name} (Unsplash)` : "";
+}
+
+// Dec 24 2026 round 10 (Gerry: a Naples route's auto-picked cover photo
+// was a water lily — "add a Change cover photo button: 6 Unsplash
+// suggestions for the city, pick by clicking, and the photographer
+// credit gets recorded correctly") — fetches 6 urban-filtered candidates
+// (GET /admin/cover-photo-candidates, same disambiguated query + filter
+// the automatic pick now uses — see places.get_cover_photo_candidates)
+// and shows them as clickable thumbnails. Picking one calls
+// POST /admin/set-cover-photo/{video_id} immediately (persists
+// hero_photo_url + hero_attribution together, atomically — no separate
+// "Save changes" needed for this field, same as the visibility/
+// creator-joined toggles) rather than just setting it client-side, since
+// update_itinerary_content (the general editor save) has never written
+// hero_attribution_json at all.
+function wireCoverPhotoPicker(topRow, item) {
+  const btn = topRow.querySelector(".change-cover-photo-btn");
+  const panel = topRow.querySelector(".cover-photo-picker");
+  btn.addEventListener("click", async () => {
+    if (panel.classList.contains("hidden")) {
+      panel.classList.remove("hidden");
+      panel.innerHTML = `<p class="text-xs text-gray-400">Loading suggestions…</p>`;
+      try {
+        const result = await apiGet(`/admin/cover-photo-candidates?destination=${encodeURIComponent(item.destination)}`);
+        const candidates = result.candidates || [];
+        if (!candidates.length) {
+          panel.innerHTML = `<p class="text-xs text-gray-400">No urban photo suggestions found for "${escapeHtml(item.destination)}".</p>`;
+          return;
+        }
+        panel.innerHTML = `<div class="grid grid-cols-3 gap-2"></div>`;
+        const grid = panel.querySelector(".grid");
+        candidates.forEach((c) => {
+          const cell = document.createElement("button");
+          cell.type = "button";
+          cell.className = "cover-photo-candidate relative rounded-lg overflow-hidden h-20 border border-gray-200 btn-interactive";
+          cell.innerHTML = `<img src="${escapeHtml(c.url)}" class="absolute inset-0 w-full h-full object-cover">`;
+          cell.title = c.attribution && c.attribution.photographer_name ? `Photo by ${c.attribution.photographer_name}` : "";
+          cell.addEventListener("click", async () => {
+            cell.disabled = true;
+            cell.style.opacity = "0.5";
+            try {
+              await apiPost(`/admin/set-cover-photo/${encodeURIComponent(item.video_id)}`, {
+                url: c.url, attribution: c.attribution, download_location: c.download_location || "",
+              });
+              item.hero_photo_url = c.url;
+              item.hero_attribution = c.attribution;
+              const input = topRow.querySelector('[data-field="hero_photo_url"]');
+              const img = topRow.querySelector(".hero-photo-preview");
+              input.value = c.url;
+              img.classList.add("hidden");
+              img.src = c.url;
+              renderCoverPhotoAttribution(topRow, item);
+              panel.classList.add("hidden");
+              panel.innerHTML = "";
+            } catch (e) {
+              alert("Error: " + e.message);
+              cell.disabled = false;
+              cell.style.opacity = "";
+            }
+          });
+          grid.appendChild(cell);
+        });
+      } catch (e) {
+        panel.innerHTML = `<p class="text-xs text-red-600">Error: ${escapeHtml(e.message)}</p>`;
+      }
+    } else {
+      panel.classList.add("hidden");
+      panel.innerHTML = "";
+    }
+  });
+}
+
+// Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа — в admin, в
+// редактора, бутон 'Add stops from another video'. Поставям линк към
+// друго видео на същия създател, системата извлича местата от него
+// (както при генериране) и ми ги показва с отметки, за да избера кои да
+// добавя") — paste a URL, run the (paid) extraction, pick which stops to
+// merge in, confirm. Mirrors the "nothing persists until Save changes"
+// rule the rest of this editor already follows for stop CONTENT — the
+// checked stops only go into DATA client-side here — while the source
+// video's URL and transcript are persisted immediately via two small
+// dedicated endpoints (see their own docstrings in main.py for why).
+function wireAddStopsFromVideoPanel(panel, item, daysWrap) {
+  const urlInput = panel.querySelector(".add-from-video-url");
+  const extractBtn = panel.querySelector(".add-from-video-extract-btn");
+  const results = panel.querySelector(".add-from-video-results");
+  let lastExtraction = null; // { stops, transcript_text, canonical_url }
+
+  extractBtn.addEventListener("click", async () => {
+    const url = urlInput.value.trim();
+    if (!url) { alert("Paste a video link first."); return; }
+    if (!confirm("Run the AI on this other video to find its places? Costs the same as generating a new route. Continue?")) return;
+    const originalHtml = extractBtn.innerHTML;
+    extractBtn.disabled = true;
+    extractBtn.innerHTML = `<span>Extracting… (can take a minute)</span>`;
+    results.innerHTML = "";
+    try {
+      const result = await apiPost("/admin/extract-stops-from-video", { url, max_frames: 8 });
+      lastExtraction = result;
+      if (!result.stops || !result.stops.length) {
+        results.innerHTML = `<p class="text-xs text-gray-400">No places found in that video.</p>`;
+        return;
+      }
+      const dayOptions = DATA[item.video_id].days
+        .map((d, i) => `<option value="${i}">${escapeHtml(d.label || `Day ${d.day}`)}</option>`)
+        .join("");
+      results.innerHTML = `
+        <div class="text-xs text-gray-500 mb-2">${result.stops.length} place(s) found in ${escapeHtml(result.destination || "this video")} — pick which to add:</div>
+        <div class="add-from-video-checklist flex flex-col gap-1 mb-3"></div>
+        <div class="flex items-center gap-2">
+          <label class="field-label mb-0">Add to</label>
+          <select class="add-from-video-day-select">
+            ${dayOptions}
+            <option value="__new__">+ New day</option>
+          </select>
+          <button type="button" class="pill-btn pill-purple btn-interactive text-xs add-from-video-confirm-btn"><span>Add selected stops</span></button>
+        </div>
+      `;
+      const checklist = results.querySelector(".add-from-video-checklist");
+      result.stops.forEach((stop, i) => {
+        const row = document.createElement("label");
+        row.className = "flex items-center gap-2 text-xs";
+        row.innerHTML = `<input type="checkbox" class="add-from-video-check" data-idx="${i}" checked>
+          <span class="font-medium">${escapeHtml(stop.name)}</span>
+          <span class="text-gray-400">(${escapeHtml(stop.category)})</span>`;
+        checklist.appendChild(row);
+      });
+      results.querySelector(".add-from-video-confirm-btn").addEventListener("click", () => {
+        const checked = Array.from(results.querySelectorAll(".add-from-video-check:checked")).map((c) => +c.dataset.idx);
+        if (!checked.length) { alert("Pick at least one place to add."); return; }
+        _applyAddStopsFromVideo(item, daysWrap, lastExtraction, checked, results.querySelector(".add-from-video-day-select").value);
+        panel.classList.add("hidden");
+        results.innerHTML = "";
+        urlInput.value = "";
+      });
+    } catch (e) {
+      results.innerHTML = `<p class="text-xs text-red-600">Error: ${escapeHtml(e.message)}</p>`;
+    } finally {
+      extractBtn.disabled = false;
+      extractBtn.innerHTML = originalHtml;
+    }
+  });
+}
+
+// Pushes the admin-checked stops into DATA client-side (not persisted
+// until "Save changes", same as every other stop edit in this editor),
+// then fires the two small immediate-persist calls for provenance
+// (source video URL + transcript) — see admin_add_source_video /
+// admin_append_transcript in main.py for why those can't wait.
+async function _applyAddStopsFromVideo(item, daysWrap, extraction, checkedIdxs, targetValue) {
+  const days = DATA[item.video_id].days;
+  let targetIdx;
+  if (targetValue === "__new__") {
+    days.push({ day: days.length + 1, label: `Day ${days.length + 1}`, stops: [] });
+    _renumberDays(item.video_id);
+    targetIdx = days.length - 1;
+  } else {
+    targetIdx = +targetValue;
+  }
+  checkedIdxs.forEach((i) => days[targetIdx].stops.push(extraction.stops[i]));
+  _rebuildDaysWrap(item.video_id, daysWrap);
+
+  try {
+    await apiPost(`/admin/add-source-video/${encodeURIComponent(item.video_id)}`, { url: extraction.canonical_url });
+    item.extra_source_urls = item.extra_source_urls || [];
+    if (!item.extra_source_urls.includes(extraction.canonical_url)) item.extra_source_urls.push(extraction.canonical_url);
+    if (extraction.transcript_text) {
+      await apiPost(`/admin/append-transcript/${encodeURIComponent(item.video_id)}`, {
+        transcript_text: extraction.transcript_text, source_url: extraction.canonical_url,
+      });
+    }
+  } catch (e) {
+    alert("Stops were added above, but saving the source video reference failed: " + e.message + " — click Save changes, then try the merge again if this keeps happening.");
+  }
 }
 
 function buildGalleryEditor(item) {

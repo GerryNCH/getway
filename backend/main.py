@@ -45,7 +45,7 @@ from models import (
     TripBuildRequest, TripSaveRequest, TripSaveResponse, TripEditStateResponse,
     TripSearchRequest, TripSearchResponse,
     VibeQuizMatchRequest, VibeQuizMatchResponse, MonthDestinationsResponse,
-    VisibilityIn,
+    VisibilityIn, CoverPhotoIn, SourceVideoIn, AppendTranscriptIn,
 )
 import database
 from extractor import (
@@ -78,6 +78,7 @@ from places import (
     backfill_stop_facts, apply_cached_stop_facts, destination_search_city,
     backfill_destination_country, resolve_gyg_location, _build_photo_url,
     resolve_destination_country, filter_places_by_destination_country,
+    get_cover_photo_candidates, trigger_unsplash_download_url,
 )
 from trip_builder import (
     is_open as trip_place_is_open, filter_candidates_by_budget, curate_candidates,
@@ -577,6 +578,169 @@ def _run_generation_pipeline(
         itinerary.comments = [Comment(**c) for c in raw_comments]
 
     return itinerary, meta, ai_price_category, ai_tags, transcript_text
+
+
+def _extract_stops_from_second_video(url: str, max_frames: int) -> tuple[list[dict], str, str, float]:
+    """
+    Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа — поставям
+    линк към друго видео на същия създател, системата извлича местата от
+    него (както при генериране)") — the admin panel's new "Add stops
+    from another video" button: runs the SAME multimodal-analysis chain
+    as _run_generation_pipeline (metadata → troll filter → download/
+    frames → transcript → Claude Sonnet analysis → dedupe → UNKNOWN gate
+    → Places photo enrichment → drop-unresolved-generic cleanup →
+    grounded descriptions), but for a video that is NOT becoming its own
+    route — its stops are only ever going to be merged into an EXISTING
+    route the admin picks from a checklist. So two steps of the full
+    pipeline are deliberately skipped: enforce_day_pacing_cap (it
+    reshuffles/splits the SOURCE video's own day grouping, which is
+    thrown away here anyway — only the flat stop list survives) and the
+    car-rental banner photo (a whole-route field, meaningless for a
+    handful of merged-in stops).
+
+    This duplicates rather than reuses _run_generation_pipeline's body.
+    That's deliberate, not an oversight: the two have different success
+    shapes (this one returns a flat stop list + transcript text, never a
+    database write) and different skip-lists, and this codebase already
+    has multiple call sites that replicate pieces of the pipeline this
+    way (see e.g. admin_backfill_places_facts's own direct
+    generate_grounded_descriptions call) rather than threading extra
+    mode flags through one shared function — safer than risking a
+    regression in the paid pipeline that every real route generation
+    depends on, for the sake of a smaller diff here.
+
+    Returns (stops_as_dicts, destination, transcript_text, cost_usd).
+    Raises HTTPException on any hard failure (not travel content, no
+    destination identifiable, download/frame-extraction failure, etc.) —
+    same error shapes as _run_generation_pipeline, so the admin sees the
+    same kind of message POST /extract would have shown.
+    """
+    video_id = extract_video_id(url)
+
+    if is_slideshow(url):
+        try:
+            slideshow_data = fetch_slideshow_post(url)
+            meta = {"title": slideshow_data["title"], "description": slideshow_data["description"]}
+        except RuntimeError as e:
+            raise HTTPException(422, f"Could not fetch slideshow info: {e}")
+    elif is_instagram_url(url):
+        try:
+            instagram_data = fetch_instagram_post(url)
+            meta = {"title": instagram_data["title"], "description": instagram_data["description"]}
+        except RuntimeError as e:
+            raise HTTPException(422, f"Could not fetch Instagram post info: {e}")
+    else:
+        instagram_data = None
+        try:
+            meta = fetch_metadata(url)
+        except RuntimeError as e:
+            raise HTTPException(422, f"Could not fetch video info: {e}")
+
+    is_travel, reason, troll_cost_usd = check_is_travel(video_id, meta["title"], meta["description"])
+    if not is_travel:
+        raise HTTPException(422, f"This video doesn't appear to be travel content ({reason}).")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        if is_slideshow(url):
+            try:
+                frames = download_slideshow_images(slideshow_data["image_urls"], tmp)
+            except RuntimeError as e:
+                raise HTTPException(422, f"Slideshow download failed: {e}")
+        elif is_instagram_url(url):
+            if instagram_data.get("is_carousel"):
+                try:
+                    frames = download_instagram_carousel_images(instagram_data["image_urls"], tmp)
+                except RuntimeError as e:
+                    raise HTTPException(422, f"Instagram carousel download failed: {e}")
+            else:
+                try:
+                    video_path = download_instagram_video(instagram_data["video_url"], tmp)
+                except RuntimeError as e:
+                    raise HTTPException(422, f"Instagram video download failed: {e}")
+                try:
+                    frames = extract_frames(video_path, tmp, max_frames)
+                except RuntimeError as e:
+                    raise HTTPException(500, f"Frame extraction failed: {e}")
+        else:
+            try:
+                video_path = download_video(url, tmp)
+            except RuntimeError as e:
+                raise HTTPException(422, f"Video download failed: {e}")
+            try:
+                frames = extract_frames(video_path, tmp, max_frames)
+            except RuntimeError as e:
+                raise HTTPException(500, f"Frame extraction failed: {e}")
+
+        raw_comments: list[dict] = []
+        if instagram_data is not None:
+            raw_comments = instagram_data.get("comments", [])
+        else:
+            try:
+                raw_comments = fetch_top_comments(url, max_comments=15)
+            except Exception as e:
+                print(f"[Comments] Fetch failed (non-fatal): {e}")
+
+        caption_text = f"{meta.get('title', '')}\n{meta.get('description', '')}".strip()
+        try:
+            transcript_text = fetch_video_transcript(meta.get("subtitles") or {})
+        except Exception as e:
+            print(f"[Transcript] Unexpected failure (non-fatal): {e}")
+            transcript_text = ""
+
+        openai_transcribe_cost_usd = 0.0
+        if not transcript_text and "subtitles" in meta:
+            transcript_text, openai_transcribe_cost_usd = transcribe_audio_openai(video_path, meta.get("duration", 0))
+            if transcript_text:
+                database.increment_openai_transcription_usage(meta.get("duration", 0), openai_transcribe_cost_usd)
+
+        try:
+            itinerary, _price_category, _tags, ai_cost_usd = analyse_frames(
+                frames, comments=raw_comments, caption=caption_text, transcript=transcript_text
+            )
+        except Exception as e:
+            raise HTTPException(500, f"AI analysis failed: {e}")
+
+        total_cost_usd = troll_cost_usd + ai_cost_usd + openai_transcribe_cost_usd
+
+        if not itinerary.destination or itinerary.destination.strip().upper() == "UNKNOWN":
+            raise HTTPException(422, "This video doesn't look like a travel video. Please try another.")
+
+        try:
+            dedupe_landmark_stops(itinerary)
+        except Exception as e:
+            print(f"[Dedup] Failed (non-fatal): {e}")
+
+        try:
+            enrich_itinerary_with_photos(itinerary)
+        except Exception as e:
+            print(f"[Places] Enrichment failed (non-fatal): {e}")
+
+        try:
+            drop_unresolved_generic_stops(itinerary)
+        except Exception as e:
+            print(f"[Cleanup] drop_unresolved_generic_stops failed (non-fatal): {e}")
+
+        try:
+            stop_inputs = [
+                {
+                    "name": stop.name, "video_notes": stop.description, "place_type": stop.place_type,
+                    "address": stop.address, "area_label": stop.area_label, "rating": stop.rating,
+                    "user_rating_count": stop.user_rating_count, "price_level": stop.price_level,
+                    "opening_hours_weekly": stop.opening_hours_weekly,
+                }
+                for day in itinerary.days for stop in day.stops
+            ]
+            grounded, grounding_cost_usd = generate_grounded_descriptions(stop_inputs)
+            for day in itinerary.days:
+                for stop in day.stops:
+                    if stop.name in grounded:
+                        stop.description = grounded[stop.name]
+            total_cost_usd += grounding_cost_usd
+        except Exception as e:
+            print(f"[Places] Grounded description generation failed (non-fatal): {e}")
+
+        all_stops = [stop.model_dump() for day in itinerary.days for stop in day.stops]
+        return all_stops, itinerary.destination, transcript_text, total_cost_usd
 
 
 # ── Task 15 follow-up (Gerry's Nov 2026 feedback) ───────────────────────────
@@ -3333,6 +3497,98 @@ def admin_search_place_candidates(name: str, destination: str, context_hint: str
     choose from, instead of search_place_for_admin's single auto-pick.
     """
     return {"candidates": places_module.search_place_candidates_for_admin(name, destination, context_hint)}
+
+
+@app.get("/admin/cover-photo-candidates", dependencies=[Depends(verify_admin_secret)])
+def admin_cover_photo_candidates(destination: str):
+    """
+    Dec 24 2026 round 10 (Gerry: a Naples route's auto-picked cover photo
+    was a water lily) — the admin panel's new "Change cover photo" button:
+    6 urban-filtered Unsplash candidates for this destination, for Gerry
+    to pick from herself instead of trusting the automatic best-liked
+    pick. See places.get_cover_photo_candidates.
+    """
+    return {"candidates": get_cover_photo_candidates(destination)}
+
+
+@app.post("/admin/set-cover-photo/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_set_cover_photo(video_id: str, body: CoverPhotoIn):
+    """
+    Dec 24 2026 round 10 (Gerry) — applies one of the 6 candidates
+    GET /admin/cover-photo-candidates returned: persists hero_photo_url +
+    hero_attribution TOGETHER, atomically (see database.set_hero_photo),
+    so the credit line on the public route page is never left pointing at
+    the wrong photographer. Fires Unsplash's required download-tracking
+    ping now — this IS the moment the photo is actually being used, unlike
+    when it was just one of 6 thumbnails shown to choose from. Applies
+    immediately (like the visibility/creator-joined toggles) — no
+    separate "Save changes" needed for this field.
+    """
+    if not database.set_hero_photo(video_id, body.url, body.attribution.model_dump() if body.attribution else None):
+        raise HTTPException(404, "Route not found")
+    if body.download_location:
+        trigger_unsplash_download_url(body.download_location)
+    return {"status": "ok", "video_id": video_id, "hero_photo_url": body.url}
+
+
+@app.post("/admin/extract-stops-from-video", dependencies=[Depends(verify_admin_secret)])
+def admin_extract_stops_from_video(req: ExtractRequest):
+    """
+    Dec 24 2026 round 10 (Gerry: "Маршрут от няколко видеа — поставям
+    линк към друго видео на същия създател, системата извлича местата от
+    него (както при генериране) и ми ги показва с отметки") — the admin
+    editor's new "Add stops from another video" button, step 1: runs the
+    SAME paid multimodal-analysis pipeline a brand-new route would (see
+    _extract_stops_from_second_video), but makes NO database writes at
+    all — the admin reviews the returned stops with a checkbox picker
+    first. Once confirmed: the checked stops are pushed into DATA
+    client-side exactly like any other manually-added stop (not
+    persisted until the normal "Save changes" click), while the source
+    video's URL and transcript are persisted right away via the two
+    small immediate-write endpoints below (admin_add_source_video /
+    admin_append_transcript) — see their own docstrings for why those
+    two can't wait for "Save changes" the way stop content does. Real $
+    cost: same as a full "Generate again"
+    (Sonnet multimodal analysis) — the admin.html button warns about this
+    with a confirm() dialog before calling here, same pattern as
+    "Generate again"'s own doRegenerate.
+    """
+    stops, destination, transcript_text, cost_usd = _extract_stops_from_second_video(req.url, req.max_frames)
+    return {
+        "stops": stops,
+        "destination": destination,
+        "transcript_text": transcript_text,
+        "cost_usd": cost_usd,
+        "canonical_url": req.url,
+    }
+
+
+@app.post("/admin/add-source-video/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_add_source_video(video_id: str, body: SourceVideoIn):
+    """
+    Dec 24 2026 round 10 (Gerry) — records a second (or third, ...) source
+    video on a route once the admin confirms which of its stops to merge
+    in. Applies immediately (like set-cover-photo/set-visibility) — see
+    database.add_source_video's docstring for why this can't wait for the
+    general "Save changes" PUT.
+    """
+    if not database.add_source_video(video_id, body.url):
+        raise HTTPException(404, "Route not found")
+    return {"status": "ok", "video_id": video_id}
+
+
+@app.post("/admin/append-transcript/{video_id}", dependencies=[Depends(verify_admin_secret)])
+def admin_append_transcript(video_id: str, body: AppendTranscriptIn):
+    """
+    Dec 24 2026 round 10 (Gerry: "Пази и транскриптите им за AI Check") —
+    appends the merged video's transcript onto the route's stored
+    transcript_text (see database.append_route_transcript), so a later
+    AI Check can cross-reference BOTH videos' narration, not just the
+    original one. Applies immediately, same as admin_add_source_video.
+    """
+    if not database.append_route_transcript(video_id, body.transcript_text, body.source_url):
+        raise HTTPException(404, "Route not found")
+    return {"status": "ok", "video_id": video_id}
 
 
 @app.delete("/admin/route/{video_id}", dependencies=[Depends(verify_admin_secret)])

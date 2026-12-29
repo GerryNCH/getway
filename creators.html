@@ -118,6 +118,11 @@
         <span>I own these videos and agree that GetWay may create a map from them.</span>
       </label>
 
+      <div>
+        <label class="field-label" for="cr-comment">Anything else we should know? <span class="text-gray-400 normal-case font-normal">(optional)</span></label>
+        <textarea id="cr-comment" class="cr-input cr-textarea" maxlength="500" placeholder="e.g. only food spots, or I have more videos from this trip"></textarea>
+      </div>
+
       <!-- Honeypot (Gerry, Dec 29, before push): a real visitor never sees or
            reaches this — positioned off-screen rather than display:none/
            visibility:hidden (some bots specifically skip those two and fill
@@ -172,6 +177,7 @@ document.getElementById('cr-form').addEventListener('submit', async (e) => {
     email: document.getElementById('cr-email').value.trim(),
     video_urls: videoUrls,
     agreed_ownership: document.getElementById('cr-agree').checked,
+    comment: document.getElementById('cr-comment').value.trim(),
     website: document.getElementById('cr-website').value,
   };
 

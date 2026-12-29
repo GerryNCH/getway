@@ -532,6 +532,10 @@ class CreatorRequestCreate(BaseModel):
                         # that blindly fills every form field does. Left non-empty on
                         # purpose: see main.py's submit_creator_request for the silent-
                         # success handling.
+    comment: str = ""  # Dec 29 2026 (Gerry, same day — "незадължително поле за
+                        # коментар... Коментарът да се вижда в admin → Creator
+                        # requests и в имейла"): optional free-text note, capped at
+                        # 500 chars in main.py (the form's own maxlength is the same).
 
 
 class CreatorRequest(BaseModel):
@@ -542,6 +546,7 @@ class CreatorRequest(BaseModel):
     video_urls: list[str]
     status: str  # new | in_progress | sent
     created_at: str
+    comment: str = ""
 
 
 class CreatorRequestStatusIn(BaseModel):

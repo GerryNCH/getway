@@ -1034,6 +1034,7 @@ def submit_creator_request(req: CreatorRequestCreate):
     handle = req.handle.strip()
     email = req.email.strip()
     video_urls = [u.strip() for u in req.video_urls if u.strip()][:3]
+    comment = req.comment.strip()[:500]  # same 500-char cap as the form's own maxlength
 
     if not name or not handle or not email:
         raise HTTPException(400, "Name, TikTok/Instagram handle, and email are required")
@@ -1044,7 +1045,7 @@ def submit_creator_request(req: CreatorRequestCreate):
     if not req.agreed_ownership:
         raise HTTPException(400, "You must confirm you own these videos before submitting")
 
-    saved = database.save_creator_request(name[:100], handle[:100], email[:200], video_urls)
+    saved = database.save_creator_request(name[:100], handle[:100], email[:200], video_urls, comment)
     try:
         send_creator_request_email(saved)
     except Exception as e:

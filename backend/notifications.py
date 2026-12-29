@@ -49,12 +49,17 @@ def send_creator_request_email(request: dict) -> bool:
         return False
 
     video_lines = "\n".join(f"  {i + 1}. {u}" for i, u in enumerate(request.get("video_urls", [])))
+    # Dec 29 2026, same day (Gerry): "Коментарът да се вижда ... в имейла" —
+    # the form's optional note, when the creator left one.
+    comment = (request.get("comment") or "").strip()
+    comment_block = f"Comment: {comment}\n\n" if comment else ""
     body = (
         f"New creator map request from GetWay (gogetway.com/creators):\n\n"
         f"Name: {request.get('name', '')}\n"
         f"TikTok/Instagram: {request.get('handle', '')}\n"
         f"Email: {request.get('email', '')}\n"
         f"Video(s):\n{video_lines}\n\n"
+        f"{comment_block}"
         f"Reply to this creator within 48 hours — see the admin panel's "
         f"\"Creator requests\" tab to mark it in progress / sent."
     )

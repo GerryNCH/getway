@@ -88,7 +88,8 @@ def init_db() -> None:
                 email           TEXT NOT NULL,
                 video_urls_json TEXT NOT NULL,       -- list[str], 1-3 links
                 status          TEXT NOT NULL DEFAULT 'new',  -- new | in_progress | sent
-                created_at      TEXT NOT NULL
+                created_at      TEXT NOT NULL,
+                comment         TEXT NOT NULL DEFAULT ''  -- optional free-text note from the creator, added Dec 29 2026
             );
 
             CREATE TABLE IF NOT EXISTS site_settings (
@@ -495,6 +496,15 @@ def init_db() -> None:
         # cache's COALESCE needs to tell those apart the same way.
         if "is_likely_paid" not in existing_stop_cache_cols:
             conn.execute("ALTER TABLE stop_cache ADD COLUMN is_likely_paid INTEGER DEFAULT NULL")
+
+        # Migration: creator_requests gained an optional free-text comment
+        # (Gerry, Dec 29 2026, same day — "незадължително поле за коментар
+        # ... Коментарът да се вижда в admin → Creator requests и в
+        # имейла"). Existing rows (submitted before this existed) start
+        # with '', which the admin tab/email both just render as nothing.
+        existing_creator_request_cols = {row["name"] for row in conn.execute("PRAGMA table_info(creator_requests)")}
+        if "comment" not in existing_creator_request_cols:
+            conn.execute("ALTER TABLE creator_requests ADD COLUMN comment TEXT DEFAULT ''")
 
         # Migration: trip_candidates_cache gained an activity_types column
         # (Build Your Own Trip's "what kind of activities?" wizard step) —
@@ -2514,20 +2524,20 @@ def get_reviews(video_id: str) -> list[dict]:
 # panel's new "Creator requests" tab (status new → in_progress → sent).
 # Nothing here ever becomes an Itinerary row or touches the AI pipeline.
 
-def save_creator_request(name: str, handle: str, email: str, video_urls: list[str]) -> dict:
+def save_creator_request(name: str, handle: str, email: str, video_urls: list[str], comment: str = "") -> dict:
     """Saves a new creator request (status always starts 'new') and returns it as a dict."""
     created_at = datetime.utcnow().isoformat()
     with _conn() as conn:
         cur = conn.execute(
-            """INSERT INTO creator_requests (name, handle, email, video_urls_json, status, created_at)
-               VALUES (?, ?, ?, ?, 'new', ?)""",
-            (name, handle, email, json.dumps(video_urls), created_at),
+            """INSERT INTO creator_requests (name, handle, email, video_urls_json, status, created_at, comment)
+               VALUES (?, ?, ?, ?, 'new', ?, ?)""",
+            (name, handle, email, json.dumps(video_urls), created_at, comment),
         )
         new_id = cur.lastrowid
     print(f"[DB] Saved creator request #{new_id} from {handle} ({len(video_urls)} video(s))")
     return {
         "id": new_id, "name": name, "handle": handle, "email": email,
-        "video_urls": video_urls, "status": "new", "created_at": created_at,
+        "video_urls": video_urls, "status": "new", "created_at": created_at, "comment": comment,
     }
 
 
@@ -2540,6 +2550,7 @@ def list_creator_requests() -> list[dict]:
             "id": r["id"], "name": r["name"], "handle": r["handle"], "email": r["email"],
             "video_urls": json.loads(r["video_urls_json"] or "[]"),
             "status": r["status"], "created_at": r["created_at"],
+            "comment": r["comment"] or "",
         }
         for r in rows
     ]

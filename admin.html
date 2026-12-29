@@ -135,6 +135,7 @@
       <button class="tab-chip pill-btn pill-gray border border-gray-200" data-tab="approved">Published</button>
       <button class="tab-chip pill-btn pill-gray border border-gray-200" data-tab="homepage">Homepage</button>
       <button class="tab-chip pill-btn pill-gray border border-gray-200" data-tab="stats">Statistics</button>
+      <button class="tab-chip pill-btn pill-gray border border-gray-200" data-tab="creators">Creator requests</button>
     </div>
   </div>
 
@@ -326,6 +327,8 @@ async function loadTab(tab) {
       renderHomepageTab(settings, approvedItems);
     } else if (tab === "stats") {
       renderStats(await apiGet("/admin/stats"));
+    } else if (tab === "creators") {
+      renderCreatorRequestsTab((await apiGet("/admin/creator-requests")).requests);
     }
   } catch (e) {
     content.innerHTML = `<p class="text-red-600 text-sm">Failed to load: ${escapeHtml(String(e.message || e))}</p>`;
@@ -548,6 +551,58 @@ function renderStats(stats) {
       exportBtn.disabled = false;
       exportBtn.querySelector("span").textContent = "Export all routes";
     }
+  });
+}
+
+// Dec 29 2026 (Gerry: new gogetway.com/creators request form — "нов таб
+// 'Creator requests' в admin (статус: new / in progress / sent)") —
+// nothing here ever becomes a route; this is just the queue of creators
+// who asked Gerry to build them a map by hand. See GET/POST
+// /admin/creator-requests in main.py.
+const CREATOR_REQUEST_STATUS_LABELS = { new: "New", in_progress: "In progress", sent: "Sent" };
+
+function renderCreatorRequestsTab(requests) {
+  const content = document.getElementById("tab-content");
+  if (!requests.length) {
+    content.innerHTML = `<p class="text-gray-400 text-sm">No creator requests yet.</p>`;
+    return;
+  }
+  content.innerHTML = requests.map((r) => {
+    const videoLinks = r.video_urls.map((u) =>
+      `<a href="${escapeHtml(u)}" target="_blank" rel="noopener" class="block text-[#8B5CF6] underline text-xs truncate">${escapeHtml(u)}</a>`
+    ).join("");
+    const statusOptions = Object.entries(CREATOR_REQUEST_STATUS_LABELS)
+      .map(([value, label]) => `<option value="${value}" ${value === r.status ? "selected" : ""}>${label}</option>`)
+      .join("");
+    return `
+      <div class="bento-card p-5 mb-3 creator-request-row" data-id="${r.id}">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="font-medium text-sm">${escapeHtml(r.name)} <span class="text-gray-400 font-normal">· ${escapeHtml(r.handle)}</span></div>
+            <a href="mailto:${escapeHtml(r.email)}" class="text-xs text-gray-500 hover:text-gray-800">${escapeHtml(r.email)}</a>
+            <div class="text-[11px] text-gray-400 mt-0.5">${new Date(r.created_at).toLocaleString()}</div>
+          </div>
+          <select class="creator-request-status-select itin-field text-xs w-auto">${statusOptions}</select>
+        </div>
+        <div class="mt-3 space-y-0.5">${videoLinks}</div>
+      </div>
+    `;
+  }).join("");
+
+  content.querySelectorAll(".creator-request-status-select").forEach((sel) => {
+    sel.addEventListener("change", async (e) => {
+      const row = e.target.closest(".creator-request-row");
+      const id = row.dataset.id;
+      e.target.disabled = true;
+      try {
+        await apiPost(`/admin/creator-requests/${encodeURIComponent(id)}/status`, { status: e.target.value });
+      } catch (err) {
+        alert("Error: " + err.message);
+        loadTab(ACTIVE_TAB);
+      } finally {
+        e.target.disabled = false;
+      }
+    });
   });
 }
 

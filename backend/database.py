@@ -73,6 +73,24 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_reviews_video_id
                 ON reviews (video_id);
 
+            -- Dec 29 2026 (Gerry: new gogetway.com/creators request form —
+            -- "Без автоматично генериране. Това е форма за заявка, а
+            -- картата я правя аз") — every submission is just a queued
+            -- request for Gerry to build the map herself; nothing here
+            -- ever triggers the AI pipeline or a Google Places call. See
+            -- main.py's POST /creator-requests (public, rate-limited) and
+            -- GET/POST /admin/creator-requests (the admin panel's new
+            -- "Creator requests" tab).
+            CREATE TABLE IF NOT EXISTS creator_requests (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                name            TEXT NOT NULL,
+                handle          TEXT NOT NULL,       -- TikTok/Instagram @handle, as typed
+                email           TEXT NOT NULL,
+                video_urls_json TEXT NOT NULL,       -- list[str], 1-3 links
+                status          TEXT NOT NULL DEFAULT 'new',  -- new | in_progress | sent
+                created_at      TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS site_settings (
                 id                       INTEGER PRIMARY KEY CHECK (id = 1),
                 hero_slides_json         TEXT DEFAULT '[]',
@@ -2488,6 +2506,52 @@ def get_reviews(video_id: str) -> list[dict]:
             (video_id,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ── Creator map requests (Dec 29 2026, gogetway.com/creators) ───────────────
+# "Без автоматично генериране. Това е форма за заявка, а картата я правя
+# аз" — this is just a queue Gerry works through by hand in the admin
+# panel's new "Creator requests" tab (status new → in_progress → sent).
+# Nothing here ever becomes an Itinerary row or touches the AI pipeline.
+
+def save_creator_request(name: str, handle: str, email: str, video_urls: list[str]) -> dict:
+    """Saves a new creator request (status always starts 'new') and returns it as a dict."""
+    created_at = datetime.utcnow().isoformat()
+    with _conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO creator_requests (name, handle, email, video_urls_json, status, created_at)
+               VALUES (?, ?, ?, ?, 'new', ?)""",
+            (name, handle, email, json.dumps(video_urls), created_at),
+        )
+        new_id = cur.lastrowid
+    print(f"[DB] Saved creator request #{new_id} from {handle} ({len(video_urls)} video(s))")
+    return {
+        "id": new_id, "name": name, "handle": handle, "email": email,
+        "video_urls": video_urls, "status": "new", "created_at": created_at,
+    }
+
+
+def list_creator_requests() -> list[dict]:
+    """Returns every creator request, newest first, for the admin panel's 'Creator requests' tab."""
+    with _conn() as conn:
+        rows = conn.execute("SELECT * FROM creator_requests ORDER BY created_at DESC").fetchall()
+    return [
+        {
+            "id": r["id"], "name": r["name"], "handle": r["handle"], "email": r["email"],
+            "video_urls": json.loads(r["video_urls_json"] or "[]"),
+            "status": r["status"], "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def set_creator_request_status(request_id: int, status: str) -> bool:
+    """Updates a creator request's status (new/in_progress/sent). Returns False if request_id doesn't exist."""
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE creator_requests SET status = ? WHERE id = ?", (status, request_id)
+        )
+    return cur.rowcount > 0
 
 
 # ── Stop photo/address cache — reuse across routes for the same city ────────

@@ -46,8 +46,10 @@ from models import (
     TripSearchRequest, TripSearchResponse,
     VibeQuizMatchRequest, VibeQuizMatchResponse, MonthDestinationsResponse,
     VisibilityIn, CoverPhotoIn, SourceVideoIn, AppendTranscriptIn,
+    CreatorRequestCreate, CreatorRequestStatusIn,
 )
 import database
+from notifications import send_creator_request_email
 from extractor import (
     extract_video_id, fetch_metadata, download_video, extract_frames,
     is_slideshow, fetch_slideshow_post, download_slideshow_images,
@@ -182,6 +184,12 @@ _trip_candidates_rate_limit = _rate_limit("trip_candidates", max_requests=20, wi
 _trip_build_rate_limit = _rate_limit("trip_build", max_requests=15, window_seconds=600)
 _trip_hotel_rate_limit = _rate_limit("trip_hotel", max_requests=30, window_seconds=600)
 _trip_search_place_rate_limit = _rate_limit("trip_search_place", max_requests=30, window_seconds=600)
+# Dec 29 2026 (Gerry's new gogetway.com/creators request form) — this one
+# costs no Google/Anthropic quota, but each submission sends a real email
+# and writes a DB row, so it still gets a spam guard rather than no limit
+# at all. Gerry (Dec 29, before push): "Лимит: максимум 3 заявки на час
+# от един IP" — tightened from this feature's first draft (5/hour).
+_creator_request_rate_limit = _rate_limit("creator_request", max_requests=3, window_seconds=3600)
 
 
 def _backfill_travel_tips_background():
@@ -996,6 +1004,59 @@ def list_reviews(video_id: str):
     count = len(reviews)
     average = round(sum(r.rating for r in reviews) / count, 1) if count else 0.0
     return ReviewsResponse(reviews=reviews, average_rating=average, count=count)
+
+
+# ── Creator map requests (Dec 29 2026, gogetway.com/creators) ───────────────
+
+@app.post("/creator-requests", dependencies=[Depends(_creator_request_rate_limit)])
+def submit_creator_request(req: CreatorRequestCreate):
+    """
+    The new gogetway.com/creators page's request form. Deliberately makes
+    NO AI or Google Places call of any kind — "Без автоматично генериране.
+    Това е форма за заявка, а картата я правя аз" (Gerry): this just
+    queues the request (database.save_creator_request) and emails her
+    (notifications.send_creator_request_email, non-fatal — see that
+    function's docstring) so she can build the map by hand from the
+    admin panel's new "Creator requests" tab.
+    """
+    # Honeypot (Gerry, Dec 29, before push: "Скрито поле (honeypot), което
+    # ако е попълнено, заявката се отхвърля тихо") — a real visitor never
+    # sees creators.html's hidden "website" field, so anything in it means
+    # an automated bot filled every input it could find. "Тихо" means
+    # exactly that: look identical to a real success (same {"status":
+    # "ok"}, no 400/403) so the bot's own feedback loop never learns this
+    # field is being checked — but skip the database write AND the email
+    # entirely, same as if nothing had been submitted at all.
+    if req.website.strip():
+        return {"status": "ok"}
+
+    name = req.name.strip()
+    handle = req.handle.strip()
+    email = req.email.strip()
+    video_urls = [u.strip() for u in req.video_urls if u.strip()][:3]
+
+    if not name or not handle or not email:
+        raise HTTPException(400, "Name, TikTok/Instagram handle, and email are required")
+    if "@" not in email or " " in email:
+        raise HTTPException(400, "Please enter a valid email address")
+    if not video_urls:
+        raise HTTPException(400, "Please include at least one video link")
+    if not req.agreed_ownership:
+        raise HTTPException(400, "You must confirm you own these videos before submitting")
+
+    saved = database.save_creator_request(name[:100], handle[:100], email[:200], video_urls)
+    try:
+        send_creator_request_email(saved)
+    except Exception as e:
+        print(f"[CreatorRequest] Email notification failed (non-fatal, request is still saved): {e}")
+    return {"status": "ok"}
+
+
+# The two admin endpoints for this feature (list + status update) live
+# further down, next to admin_list_pending/admin_list_approved — they
+# need Depends(verify_admin_secret), which isn't defined until later in
+# this file, so they can't be declared up here. See
+# admin_list_creator_requests / admin_set_creator_request_status below.
 
 
 # ── Build Your Own Trip (Phase A: candidate search) ───────────────────────────
@@ -3132,6 +3193,22 @@ def admin_list_pending():
 def admin_list_approved():
     """Full content of every published route — for the admin panel's Published tab."""
     return database.list_by_status("approved")
+
+
+@app.get("/admin/creator-requests", dependencies=[Depends(verify_admin_secret)])
+def admin_list_creator_requests():
+    """The admin panel's new 'Creator requests' tab (Dec 29 2026, gogetway.com/creators)."""
+    return {"requests": database.list_creator_requests()}
+
+
+@app.post("/admin/creator-requests/{request_id}/status", dependencies=[Depends(verify_admin_secret)])
+def admin_set_creator_request_status(request_id: int, body: CreatorRequestStatusIn):
+    """Updates a creator request's status — the tab's new/in progress/sent dropdown."""
+    if body.status not in ("new", "in_progress", "sent"):
+        raise HTTPException(400, "status must be one of: new, in_progress, sent")
+    if not database.set_creator_request_status(request_id, body.status):
+        raise HTTPException(404, "Request not found")
+    return {"status": "ok", "id": request_id}
 
 
 @app.get("/admin/stats", dependencies=[Depends(verify_admin_secret)])

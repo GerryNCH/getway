@@ -518,6 +518,37 @@ class Review(BaseModel):
     created_at: str
 
 
+class CreatorRequestCreate(BaseModel):
+    """Dec 29 2026 — the gogetway.com/creators form's submit body. See database.save_creator_request."""
+    name: str
+    handle: str  # TikTok/Instagram @handle, as typed — not validated/resolved against the real platform
+    email: str
+    video_urls: list[str]  # 1-3 links, enforced in main.py (not here, so a clearer 400 message can be given)
+    agreed_ownership: bool  # must be True — the form's required "I own these videos..." checkbox
+    website: str = ""  # Honeypot (Gerry, Dec 29, before push: "Скрито поле... ако е
+                        # попълнено, заявката се отхвърля тихо") — a real visitor
+                        # never sees or fills this field (off-screen in creators.html,
+                        # not display:none — see that file's comment for why); a bot
+                        # that blindly fills every form field does. Left non-empty on
+                        # purpose: see main.py's submit_creator_request for the silent-
+                        # success handling.
+
+
+class CreatorRequest(BaseModel):
+    id: int
+    name: str
+    handle: str
+    email: str
+    video_urls: list[str]
+    status: str  # new | in_progress | sent
+    created_at: str
+
+
+class CreatorRequestStatusIn(BaseModel):
+    """Dec 29 2026 — the admin panel's 'Creator requests' tab status dropdown."""
+    status: str
+
+
 class ReviewsResponse(BaseModel):
     reviews: list[Review]
     average_rating: float = 0.0

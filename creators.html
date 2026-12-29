@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>GetWay for Creators — We'll make the map</title>
+<meta name="description" content="Send us your travel video. We turn it into a clean, tap-and-go map with every spot, directions and opening hours, checked by a real person. Your first map is free.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="GetWay">
+<meta property="og:title" content="GetWay for Creators — We'll make the map">
+<meta property="og:description" content="Send us your travel video. We turn it into a clean, tap-and-go map with every spot, directions and opening hours, checked by a real person. Your first map is free.">
+<link rel="icon" href="/icon-192.png" type="image/png">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4" crossorigin="anonymous"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  body {
+    font-family: 'Inter', sans-serif;
+    background:
+      radial-gradient(at 15% 15%, rgba(250,240,222,0.95) 0px, transparent 55%),
+      radial-gradient(at 85% 10%, rgba(222,231,240,0.85) 0px, transparent 55%),
+      radial-gradient(at 50% 85%, rgba(241,232,214,0.75) 0px, transparent 55%),
+      #fdfbf7;
+    background-attachment: fixed;
+  }
+  .font-serif-display { font-family: 'Playfair Display', serif; }
+  .btn-interactive { transition: all 0.2s ease; }
+  .btn-interactive:hover { transform: translateY(-1px); filter: brightness(1.05); }
+  .btn-interactive:active { transform: translateY(0); }
+  .field-label { display: block; font-size: 0.75rem; font-weight: 500; color: #6B7280; margin-bottom: 0.35rem; }
+  .cr-input {
+    width: 100%; height: 48px; border-radius: 14px; border: 1px solid #E5E7EB;
+    background: #fff; padding: 0 1rem; font-size: 0.9rem; color: #111827;
+  }
+  .cr-input:focus { outline: none; border-color: #8B5CF6; box-shadow: 0 0 0 3px rgba(139,92,246,0.12); }
+  .cr-textarea { min-height: 90px; padding-top: 0.75rem; border-radius: 14px; }
+</style>
+</head>
+<body class="text-[#111827]">
+
+<!-- ── Simple top bar (not the full single-page-app nav — this is its own standalone page) ── -->
+<div class="max-w-5xl mx-auto px-6 md:px-10 py-6 flex items-center justify-between">
+  <a href="/" class="font-serif-display text-xl md:text-2xl text-[#111827]">GetWay<span class="text-[#8B5CF6]">.</span></a>
+  <a href="/" class="text-xs md:text-sm text-gray-500 hover:text-gray-800">← Back to GetWay</a>
+</div>
+
+<!-- ── Hero ───────────────────────────────────────────────────────────── -->
+<div class="max-w-3xl mx-auto px-6 md:px-10 pt-6 pb-10 md:pt-10 md:pb-16 text-center">
+  <div class="font-serif-display text-[32px] sm:text-[44px] md:text-[56px] leading-[1.08] tracking-tight mb-5">
+    Your followers keep asking where everything is.<br class="hidden sm:block"> We'll make the map.
+  </div>
+  <div class="text-gray-600 text-sm sm:text-base max-w-xl mx-auto leading-relaxed">
+    Send us your travel video. We turn it into a clean, tap-and-go map with every spot, directions and opening hours, checked by a real person. Your first map is free.
+  </div>
+  <a href="#creator-form" class="btn-interactive inline-flex items-center justify-center mt-7 h-12 px-7 rounded-full bg-[#8B5CF6] text-white text-sm font-medium">Request my free map</a>
+</div>
+
+<!-- ── How it works ───────────────────────────────────────────────────── -->
+<div class="max-w-4xl mx-auto px-6 md:px-10 py-10 md:py-14">
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-6 sm:gap-5">
+    <div class="bg-white/70 border border-gray-200 rounded-2xl p-6 text-center">
+      <div class="w-9 h-9 rounded-full bg-[#F1EEFF] text-[#6D28D9] font-semibold flex items-center justify-center mx-auto mb-4">1</div>
+      <div class="font-medium text-sm mb-1.5">Send your video</div>
+      <div class="text-gray-500 text-xs leading-relaxed">Share a link to your TikTok or Instagram travel video (or a few from the same trip).</div>
+    </div>
+    <div class="bg-white/70 border border-gray-200 rounded-2xl p-6 text-center">
+      <div class="w-9 h-9 rounded-full bg-[#F1EEFF] text-[#6D28D9] font-semibold flex items-center justify-center mx-auto mb-4">2</div>
+      <div class="font-medium text-sm mb-1.5">We build and check your map</div>
+      <div class="text-gray-500 text-xs leading-relaxed">Every spot you mentioned, organized by day — reviewed by a real person before it goes live, not just generated and shipped.</div>
+    </div>
+    <div class="bg-white/70 border border-gray-200 rounded-2xl p-6 text-center">
+      <div class="w-9 h-9 rounded-full bg-[#F1EEFF] text-[#6D28D9] font-semibold flex items-center justify-center mx-auto mb-4">3</div>
+      <div class="font-medium text-sm mb-1.5">Share one link instead of answering every DM</div>
+      <div class="text-gray-500 text-xs leading-relaxed">Drop it in your bio or pin it in the comments — no more typing out the same list of spots over and over.</div>
+    </div>
+  </div>
+</div>
+
+<!-- ── What you get ───────────────────────────────────────────────────── -->
+<div class="max-w-3xl mx-auto px-6 md:px-10 py-6 md:py-10">
+  <div class="bg-white/70 border border-gray-200 rounded-3xl p-7 md:p-9">
+    <div class="font-serif-display text-xl md:text-2xl mb-5">What you get</div>
+    <ul class="space-y-3.5 text-sm text-gray-700">
+      <li class="flex gap-3"><span class="text-[#8B5CF6] mt-0.5">✓</span><span>Every place from your video (or several videos), organized day by day.</span></li>
+      <li class="flex gap-3"><span class="text-[#8B5CF6] mt-0.5">✓</span><span>A shareable link and a PDF, so your followers can save or print it.</span></li>
+      <li class="flex gap-3"><span class="text-[#8B5CF6] mt-0.5">✓</span><span>Optional: add your own booking links (hotels, tours, etc.) so you earn the commission.</span></li>
+    </ul>
+  </div>
+</div>
+
+<!-- ── Request form ───────────────────────────────────────────────────── -->
+<div id="creator-form" class="max-w-xl mx-auto px-6 md:px-10 py-10 md:py-14 scroll-mt-6">
+  <div id="cr-form-card" class="bg-white border border-gray-200 rounded-3xl p-7 md:p-9">
+    <div class="font-serif-display text-xl md:text-2xl mb-1.5">Request your free map</div>
+    <div class="text-gray-500 text-xs mb-6">We'll email you within 48 hours.</div>
+
+    <form id="cr-form" class="space-y-4">
+      <div>
+        <label class="field-label" for="cr-name">Your name</label>
+        <input id="cr-name" class="cr-input" type="text" required maxlength="100" autocomplete="name">
+      </div>
+      <div>
+        <label class="field-label" for="cr-handle">TikTok or Instagram profile</label>
+        <input id="cr-handle" class="cr-input" type="text" required maxlength="100" placeholder="@yourusername">
+      </div>
+      <div>
+        <label class="field-label" for="cr-email">Email</label>
+        <input id="cr-email" class="cr-input" type="email" required maxlength="200" autocomplete="email">
+      </div>
+      <div>
+        <label class="field-label" for="cr-video-1">Link to your video <span class="text-gray-400 normal-case font-normal">(1–3 videos, from the same trip)</span></label>
+        <input id="cr-video-1" class="cr-input mb-2" type="url" required placeholder="https://www.tiktok.com/@you/video/...">
+        <input id="cr-video-2" class="cr-input mb-2" type="url" placeholder="(optional) second video link">
+        <input id="cr-video-3" class="cr-input" type="url" placeholder="(optional) third video link">
+      </div>
+      <label class="flex items-start gap-2.5 text-xs text-gray-600 leading-relaxed pt-1">
+        <input id="cr-agree" type="checkbox" required class="mt-0.5 w-4 h-4 accent-[#8B5CF6]">
+        <span>I own these videos and agree that GetWay may create a map from them.</span>
+      </label>
+
+      <!-- Honeypot (Gerry, Dec 29, before push): a real visitor never sees or
+           reaches this — positioned off-screen rather than display:none/
+           visibility:hidden (some bots specifically skip those two and fill
+           everything else), tabindex="-1" so keyboard navigation skips it,
+           aria-hidden so screen readers never announce it, and
+           autocomplete="off" plus a name a form-filler autofill would not
+           otherwise match so a browser's own autofill never populates it by
+           accident. Left non-empty on submit → main.py's
+           submit_creator_request silently no-ops (see that endpoint). -->
+      <div style="position:absolute; left:-9999px; top:-9999px;" aria-hidden="true">
+        <label for="cr-website">Leave this field blank</label>
+        <input type="text" id="cr-website" name="website" tabindex="-1" autocomplete="off">
+      </div>
+
+      <div id="cr-error" class="hidden text-xs text-red-600 bg-red-50 border border-red-100 rounded-xl px-3.5 py-2.5"></div>
+
+      <button type="submit" id="cr-submit-btn" class="btn-interactive w-full h-12 rounded-full bg-[#8B5CF6] text-white text-sm font-medium mt-2">Request my free map</button>
+    </form>
+  </div>
+
+  <div id="cr-thanks-card" class="hidden bg-white border border-gray-200 rounded-3xl p-9 text-center">
+    <div class="font-serif-display text-2xl mb-2">Thanks!</div>
+    <div class="text-gray-600 text-sm">We'll email you within 48 hours.</div>
+  </div>
+</div>
+
+<footer class="bg-[#15171A] text-white mt-6">
+  <div class="max-w-5xl mx-auto px-6 md:px-10 py-10 flex flex-col md:flex-row items-center justify-between gap-4">
+    <div class="font-serif-display text-xl">GetWay<span class="text-[#C4B5FD]">.</span></div>
+    <div class="text-xs text-white/50">Questions? <a href="mailto:getway.smart@gmail.com" class="text-white/80 hover:text-white">getway.smart@gmail.com</a></div>
+    <div class="text-xs text-white/40">© 2026 GetWay. All rights reserved.</div>
+  </div>
+</footer>
+
+<script>
+const BACKEND_URL = "https://getway-production.up.railway.app";
+
+document.getElementById('cr-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errorBox = document.getElementById('cr-error');
+  errorBox.classList.add('hidden');
+
+  const videoUrls = [
+    document.getElementById('cr-video-1').value.trim(),
+    document.getElementById('cr-video-2').value.trim(),
+    document.getElementById('cr-video-3').value.trim(),
+  ].filter(Boolean);
+
+  const body = {
+    name: document.getElementById('cr-name').value.trim(),
+    handle: document.getElementById('cr-handle').value.trim(),
+    email: document.getElementById('cr-email').value.trim(),
+    video_urls: videoUrls,
+    agreed_ownership: document.getElementById('cr-agree').checked,
+    website: document.getElementById('cr-website').value,
+  };
+
+  const btn = document.getElementById('cr-submit-btn');
+  const originalLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+
+  try {
+    const res = await fetch(`${BACKEND_URL}/creator-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      throw new Error(detail.detail || 'Something went wrong — please try again.');
+    }
+    document.getElementById('cr-form-card').classList.add('hidden');
+    document.getElementById('cr-thanks-card').classList.remove('hidden');
+  } catch (err) {
+    errorBox.textContent = err.message;
+    errorBox.classList.remove('hidden');
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  }
+});
+</script>
+</body>
+</html>

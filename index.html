@@ -271,6 +271,11 @@
       <button type="button" onclick="toggleSupportChat()" class="nav-link nav-hover-outline text-xs font-medium whitespace-nowrap">Support</button>
       <button type="button" onclick="scrollToBestMonth()" class="nav-link nav-hover-outline text-xs font-medium whitespace-nowrap">Best this month</button>
       <button type="button" onclick="scrollToRankings()" class="nav-link nav-hover-outline text-xs font-medium whitespace-nowrap">Top destinations</button>
+      <!-- Dec 29 2026 (Gerry: new gogetway.com/creators request form) — a
+           real link to a separate page, not a showScreen()/scroll
+           handler like the rest of this row, since creators.html isn't
+           part of this single-page app. -->
+      <a href="/creators" class="nav-link nav-hover-outline text-xs font-medium whitespace-nowrap">For creators</a>
     </div>
     <div class="flex items-center gap-2">
       <button type="button" onclick="toggleMobileMenu()" aria-label="Menu" class="lg:hidden nav-browse-btn btn-interactive text-white/90 w-10 h-10 rounded-full border border-white/40 flex items-center justify-center transition-colors duration-300">
@@ -299,6 +304,7 @@
         <button type="button" onclick="mobileMenuGo(toggleSupportChat)" class="mobile-menu-link">Support</button>
         <button type="button" onclick="mobileMenuGo(scrollToBestMonth)" class="mobile-menu-link">Best this month</button>
         <button type="button" onclick="mobileMenuGo(scrollToRankings)" class="mobile-menu-link">Top destinations</button>
+        <a href="/creators" class="mobile-menu-link">For creators</a>
       </div>
       <button type="button" onclick="mobileMenuGo(scrollToRoutes)" class="btn-interactive mt-auto w-full h-[48px] flex items-center justify-center bg-[#8B5CF6] text-white text-sm font-medium rounded-2xl">Browse Routes</button>
     </div>

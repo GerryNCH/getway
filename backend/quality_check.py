@@ -206,28 +206,63 @@ _BIG_VISIT_CATEGORIES = {"sight", "activity", "beach", "village"}  # mirrors ai_
 _MAX_BIG_VISITS_PER_DAY = 2  # mirrors ai_analyzer._MAX_BIG_VISITS_PER_DAY (round 2, Gerry: tightened from 3)
 _MAX_STOPS_PER_DAY = 5  # mirrors ai_analyzer._MAX_STOPS_PER_DAY (round 2, new independent cap)
 
+# Dec 30 2026 (Gerry: "cap-ът не трябва да маркира ден, когато създателят
+# сам го определя като един ден във видеото — 'first day', 'next day',
+# 'day 1'") — when the creator's own narration marks day boundaries
+# explicitly, the itinerary's day grouping reflects THEIR intentional
+# structure, not an artificial one this pacing heuristic should
+# second-guess. There's no reliable way to tell which narrated "day"
+# lines up with which itinerary.days index from plain transcript text, so
+# a match anywhere skips the check for the WHOLE route rather than
+# guessing which day(s) it covers — same spirit as every other finding in
+# this file: a flag for Gerry's judgment, never a rule to auto-apply, so
+# erring toward not flagging here is the safe direction.
+_DAY_BOUNDARY_PATTERN = re.compile(
+    r"\b(?:first|second|third|fourth|fifth|sixth|seventh|next|following|last)\s+day\b"
+    r"|\bday\s*(?:one|two|three|four|five|six|seven|\d+)\b",
+    re.IGNORECASE,
+)
 
-def _overloaded_day_findings(itinerary: Itinerary) -> dict:
+
+def _creator_defined_day_boundaries(transcript_text: str) -> bool:
+    return bool(transcript_text) and bool(_DAY_BOUNDARY_PATTERN.search(transcript_text))
+
+
+def _overloaded_day_findings(itinerary: Itinerary, transcript_text: str = "") -> dict:
     """
     Dec 23 2026 (Gerry route-quality pass, tightened round 2) — flags a
     day with MORE than _MAX_BIG_VISITS_PER_DAY big visits
-    (sight/activity/beach/village) OR more than _MAX_STOPS_PER_DAY stops
-    total, whichever applies (a day can be within one cap and still over
-    the other — e.g. 2 big visits + 4 bars is fine on the big-visit cap
-    alone but over the total-stop one). ai_analyzer.enforce_day_pacing_cap
-    already splits this deterministically for every route generated from
-    now on, so this should rarely fire for one of those — it's mainly a
-    safety net for a route generated before Dec 23 2026, or one a manual
-    admin edit (adding more stops to an already-full day) re-overloaded.
+    (sight/activity/beach/village) OR more than _MAX_STOPS_PER_DAY
+    non-hotel stops, whichever applies (a day can be within one cap and
+    still over the other — e.g. 2 big visits + 4 bars is fine on the
+    big-visit cap alone but over the total-stop one). Hotel/overnight
+    stops never count toward either cap (Dec 30 2026, Gerry: "hotels /
+    overnight stays should not count as stops toward the cap" — a hotel
+    isn't a "visit" that adds to a day's pacing, it's where the day ends).
+    ai_analyzer.enforce_day_pacing_cap already splits this deterministically
+    for every route generated from now on, so this should rarely fire for
+    one of those — it's mainly a safety net for a route generated before
+    Dec 23 2026, or one a manual admin edit (adding more stops to an
+    already-full day) re-overloaded.
+
+    `transcript_text` (Dec 30 2026, same request as the hotel exclusion
+    above): skips this entire check when the creator's own narration
+    marks day boundaries explicitly — see _creator_defined_day_boundaries.
+    Optional and backward compatible: omit it (or pass "") to check every
+    route's pacing regardless, same as this function's behavior before
+    this param existed.
     """
+    if _creator_defined_day_boundaries(transcript_text):
+        return {}
     findings: dict = {}
     for day in itinerary.days:
         big_visits = sum(1 for s in day.stops if s.category in _BIG_VISIT_CATEGORIES)
+        non_hotel_stops = sum(1 for s in day.stops if s.category != "hotel")
         problems = []
         if big_visits > _MAX_BIG_VISITS_PER_DAY:
             problems.append(f"{big_visits} big visits scheduled (cap {_MAX_BIG_VISITS_PER_DAY}) — consider splitting into two days")
-        if len(day.stops) > _MAX_STOPS_PER_DAY:
-            problems.append(f"{len(day.stops)} stops scheduled (cap {_MAX_STOPS_PER_DAY}) — consider splitting into two days")
+        if non_hotel_stops > _MAX_STOPS_PER_DAY:
+            problems.append(f"{non_hotel_stops} stops scheduled (cap {_MAX_STOPS_PER_DAY}, hotel/overnight stays excluded) — consider splitting into two days")
         if problems:
             findings[(day.day, 0)] = {
                 "name": "(whole day)",
@@ -552,7 +587,7 @@ def ai_quality_check(itinerary: Itinerary, transcript_text: str = "") -> dict:
         det_findings = _deterministic_stop_findings(itinerary)
         day_distance_findings = _day_distance_findings(itinerary)
         single_stop_findings = _single_stop_day_findings(itinerary)
-        overloaded_day_findings = _overloaded_day_findings(itinerary)
+        overloaded_day_findings = _overloaded_day_findings(itinerary, transcript_text)
         centroid_findings = _centroid_outlier_findings(itinerary)
         haiku_findings, cost_usd = _haiku_stop_findings(itinerary)
         missing_places, order_problems, compare_cost_usd = _haiku_video_compare_findings(itinerary, transcript_text)

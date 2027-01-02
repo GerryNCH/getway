@@ -9,6 +9,16 @@ photos for a bare city/region query are often low-quality or blurry
 (user-submitted snapshots), whereas Unsplash returns curated, high-res
 travel photography — exactly what a hero banner needs.
 
+Dec 30 2026 fix (Gerry, live: "ама не е hd" on a route's hero photo):
+every Unsplash call site below was actually requesting `urls.regular`,
+Unsplash's 1080px-wide tier — visibly soft on a full-width hero banner on
+a large/retina screen despite the "high-res" intent stated above.
+Switched to `urls.full` (Unsplash's ~2048px tier) everywhere a photo URL
+is read from a candidate. Not `urls.raw` on purpose — that's the
+uncropped original at whatever resolution the photographer uploaded
+(sometimes 6000px+), unnecessarily heavy for a web hero image with no
+real visual gain over `full`.
+
 Free tier (confirmed on Google's own pricing page, Oct 2026 — the old
 $200/month credit this comment used to cite expired Feb 2025 and no
 longer applies): Text Search Pro gets 5,000 free calls/month, Text Search
@@ -1753,7 +1763,7 @@ def best_fresh_unsplash_photo(query: str, used_ids: set | None = None) -> tuple[
     if used_ids is None:
         used_ids = set()
     for c in sorted(_unsplash_candidates(query, per_page=10), key=lambda r: r.get("likes", 0), reverse=True):
-        cid, url = c.get("id"), c.get("urls", {}).get("regular")
+        cid, url = c.get("id"), c.get("urls", {}).get("full")
         if url and cid not in used_ids:
             used_ids.add(cid)
             _trigger_unsplash_download(c)
@@ -1887,7 +1897,7 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
             if not _looks_urban(c):
                 continue
             cid = c.get("id")
-            url = c.get("urls", {}).get("regular")
+            url = c.get("urls", {}).get("full")
             if not url or cid in used_ids:
                 continue
             used_ids.add(cid)
@@ -1914,7 +1924,7 @@ def _get_destination_gallery_unsplash(destination: str, count: int = 5) -> list[
                 if not _looks_urban(c):
                     continue
                 cid = c.get("id")
-                url = c.get("urls", {}).get("regular")
+                url = c.get("urls", {}).get("full")
                 if not url or cid in used_ids:
                     continue
                 used_ids.add(cid)
@@ -1993,7 +2003,7 @@ def get_cover_photo_candidates(destination: str, count: int = 6) -> list[dict]:
             if not _looks_urban(c):
                 continue
             cid = c.get("id")
-            url = c.get("urls", {}).get("regular")
+            url = c.get("urls", {}).get("full")
             if not url or cid in used_ids:
                 continue
             used_ids.add(cid)
@@ -2152,7 +2162,7 @@ def get_car_rental_photo_unsplash(destination: str) -> tuple[str, UnsplashAttrib
         candidates = sorted(_unsplash_candidates(query, per_page=6), key=lambda r: r.get("likes", 0), reverse=True)
         if candidates:
             best = candidates[0]
-            url = best.get("urls", {}).get("regular", "")
+            url = best.get("urls", {}).get("full", "")
             if url:
                 _trigger_unsplash_download(best)
                 attribution = _attribution_from_candidate(best)

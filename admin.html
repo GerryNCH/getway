@@ -151,7 +151,11 @@
 
 <script>
 const API_BASE = "https://getway-production.up.railway.app";
-const SITE_URL = "https://getway-theta.vercel.app";
+// Dec 30 2026 (Gerry, live bug: Share button on the public site gave a
+// getway-theta.vercel.app link) — this "Preview" button should open the
+// same canonical domain every public share/copy link now uses (see
+// index.html's CANONICAL_SITE_ORIGIN and middleware.js's canonicalUrl).
+const SITE_URL = "https://www.gogetway.com";
 
 async function uploadImageFile(file) {
   const formData = new FormData();
@@ -362,12 +366,30 @@ const _STOP_EMOJI_RULES = [
   [["museum", "gallery"], "🏛️"],
   [["church", "cathedral", "basilica", "chapel", "mosque", "synagogue", "temple", "place of worship"], "⛪"],
   [["ruins", "monument", "landmark", "historic", "archaeological", "castle", "palace", "fort", "amphitheat"], "🏛️"],
+  // Dec 30 2026 (Gerry: "tea plantations 🍵, lakes 🏞️, hiking areas 🥾")
+  // — placed before the generic park/garden rule below so a Google
+  // place_type like "Tea garden" or "National park" matches here first
+  // instead of being swallowed by the plain "garden"/"park" keywords.
+  [["tea plantation", "tea estate", "tea garden", "tea factory", "tea house", "tea room"], "🍵"],
+  [["lake", "lagoon", "reservoir", "pond", "waterfall", "water falls"], "🏞️"],
+  [["hiking", "trailhead", "nature trail", "nature reserve", "national park", "forest reserve"], "🥾"],
   [["park", "garden", "square", "plaza"], "🌳"],
   [["beach", "lido"], "🏖️"],
   [["viewpoint", "observation", "lookout", "panorama", "scenic"], "🌅"],
   [["market", "bazaar"], "🧺"],
   [["shop", "mall", "boutique", "store"], "🛍️"],
   [["hotel", "lodging", "resort", "hostel", "guesthouse", "b&b"], "🏨"],
+];
+// Dec 30 2026 (Gerry, same request) — Google's place_type is sometimes
+// too generic to tell a themed/nature stop apart ("Natural Feature" for
+// a lake, "Manufacturer" for a tea plantation/factory) — checked only
+// when no place_type rule above matched, against the stop's own NAME
+// instead (e.g. "Furnas Lake", "Chá Porto Formoso"). DUPLICATED in
+// index.html — keep both copies in sync if this list changes.
+const _STOP_NAME_EMOJI_RULES = [
+  [["chá", "tea plantation", "tea estate", "tea garden", "tea factory", "tea house", "tea room"], "🍵"],
+  [["lake", "lagoon", "lagoa", "reservoir", "tarn"], "🏞️"],
+  [["hiking", "trailhead", "nature trail"], "🥾"],
 ];
 // Dec 24 2026 round 9 (Gerry: "Mary е bakery, а стана sight") — maps
 // Google's place_type (same free-text field stopTypeEmoji below reads)
@@ -401,7 +423,11 @@ function stopTypeEmoji(stop) {
   for (const [keywords, emoji] of _STOP_EMOJI_RULES) {
     if (keywords.some((kw) => t.includes(kw))) return emoji;
   }
-  // No usable place_type from Google — fall back to the stop's own category.
+  const n = (stop.name || "").toLowerCase();
+  for (const [keywords, emoji] of _STOP_NAME_EMOJI_RULES) {
+    if (keywords.some((kw) => n.includes(kw))) return emoji;
+  }
+  // No usable place_type or name match — fall back to the stop's own category.
   if (stop.category === "hotel") return "🏨";
   if (stop.category === "beach") return "🏖️";
   if (stop.category === "food") return "🍽️";
@@ -2513,9 +2539,9 @@ function buildStopRow(videoId, stop) {
         <input class="stop-maps-override" placeholder="e.g. 12 Rue de l'Abreuvoir, 75018 Paris — or paste a maps.google.com link" value="${escapeHtml(stop.maps_url_override || "")}">
       </div>
       <div class="mb-1">
-        <label class="field-label">Tip</label>
+        <label class="field-label">Tips <span class="text-gray-400 normal-case font-normal">(2-3 is typical — add as many as the video actually gives you)</span></label>
         <select class="stop-tip-presets mb-1.5">
-          <option value="">Quick tip presets…</option>
+          <option value="">Quick tip presets… (adds a new tip)</option>
           <option value="No specific place — pick any similar option nearby.">No specific place — pick any similar option nearby.</option>
           <option value="Creator didn't specify — choose one you like in the area.">Creator didn't specify — choose one you like in the area.</option>
           <option value="Book/reserve ahead — this spot gets busy.">Book/reserve ahead — this spot gets busy.</option>
@@ -2524,7 +2550,8 @@ function buildStopRow(videoId, stop) {
           <option value="Cash only.">Cash only.</option>
           <option value="Ask locals for their current favorite — this changes often.">Ask locals for their current favorite — this changes often.</option>
         </select>
-        <input class="stop-tip" value="${escapeHtml(stop.tip || "")}">
+        <div class="stop-tips-list"></div>
+        <button type="button" class="stop-tip-add pill-btn pill-gray border border-gray-200 text-xs mt-0.5">+ Add tip</button>
       </div>
     </div>
     <div class="flex justify-end mt-3">
@@ -2599,11 +2626,43 @@ function buildStopRow(videoId, stop) {
   // дръжката") — HTML5 drag-and-drop removed entirely (see below for the
   // one reliable way to move a stop between days now: the dropdown).
 
+  // ── Multiple tips per stop (Dec 30 2026, Gerry: "2-3 съвета на
+  // спирка, не само един") — `stop.tips` is the list the admin edits;
+  // `stop.tip` (singular) is the legacy field from before this existed,
+  // kept only so an old route's one saved tip still shows up here
+  // unchanged the first time its editor is opened. See models.py
+  // Stop.tips and _renderStopTipsList below for the migrate-on-open
+  // logic. DUPLICATED rendering convention in index.html's
+  // stopTipsEffective (public page) — keep both in sync.
+  function _renderStopTipsList() {
+    if (!stop.tips || !stop.tips.length) stop.tips = stop.tip ? [stop.tip] : [];
+    const listEl = details.querySelector(".stop-tips-list");
+    listEl.innerHTML = stop.tips.map((t) => `
+      <div class="flex items-center gap-2 mb-1.5">
+        <input class="stop-tip-input flex-1" value="${escapeHtml(t)}">
+        <button type="button" class="stop-tip-remove pill-btn pill-red btn-interactive text-xs px-2.5">${xIconSvg()}</button>
+      </div>
+    `).join("");
+    listEl.querySelectorAll(".stop-tip-input").forEach((inp, i) => {
+      inp.addEventListener("input", (e) => { stop.tips[i] = e.target.value; });
+    });
+    listEl.querySelectorAll(".stop-tip-remove").forEach((btn, i) => {
+      btn.addEventListener("click", () => { stop.tips.splice(i, 1); _renderStopTipsList(); });
+    });
+  }
+  _renderStopTipsList();
+  details.querySelector(".stop-tip-add").addEventListener("click", () => {
+    stop.tips.push("");
+    _renderStopTipsList();
+    const inputs = details.querySelectorAll(".stop-tip-input");
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  });
+
   // ── Field bindings (unchanged behavior from before the redesign) ──
   details.querySelector(".stop-tip-presets").addEventListener("change", (e) => {
     if (!e.target.value) return;
-    stop.tip = e.target.value;
-    details.querySelector(".stop-tip").value = e.target.value;
+    stop.tips.push(e.target.value);
+    _renderStopTipsList();
     e.target.value = "";
   });
   details.querySelector(".stop-name").addEventListener("input", (e) => {
@@ -2640,7 +2699,6 @@ function buildStopRow(videoId, stop) {
   });
   details.querySelector(".stop-transfer-note").addEventListener("input", (e) => { stop.transfer_note = e.target.value; });
   details.querySelector(".stop-maps-override").addEventListener("input", (e) => { stop.maps_url_override = e.target.value; });
-  details.querySelector(".stop-tip").addEventListener("input", (e) => { stop.tip = e.target.value; });
 
   return row;
 }

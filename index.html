@@ -2529,6 +2529,13 @@
     [["museum", "gallery"], "🏛️"],
     [["church", "cathedral", "basilica", "chapel", "mosque", "synagogue", "temple", "place of worship"], "⛪"],
     [["ruins", "monument", "landmark", "historic", "archaeological", "castle", "palace", "fort", "amphitheat"], "🏛️"],
+    // Dec 30 2026 (Gerry: "tea plantations 🍵, lakes 🏞️, hiking areas 🥾")
+    // — placed before the generic park/garden rule below so a Google
+    // place_type like "Tea garden" or "National park" matches here first
+    // instead of being swallowed by the plain "garden"/"park" keywords.
+    [["tea plantation", "tea estate", "tea garden", "tea factory", "tea house", "tea room"], "🍵"],
+    [["lake", "lagoon", "reservoir", "pond", "waterfall", "water falls"], "🏞️"],
+    [["hiking", "trailhead", "nature trail", "nature reserve", "national park", "forest reserve"], "🥾"],
     [["park", "garden", "square", "plaza"], "🌳"],
     [["beach", "lido"], "🏖️"],
     [["viewpoint", "observation", "lookout", "panorama", "scenic"], "🌅"],
@@ -2536,10 +2543,25 @@
     [["shop", "mall", "boutique", "store"], "🛍️"],
     [["hotel", "lodging", "resort", "hostel", "guesthouse", "b&b"], "🏨"],
   ];
+  // Dec 30 2026 (Gerry, same request) — Google's place_type is sometimes
+  // too generic to tell a themed/nature stop apart ("Natural Feature" for
+  // a lake, "Manufacturer" for a tea plantation/factory) — checked only
+  // when no place_type rule above matched, against the stop's own NAME
+  // instead (e.g. "Furnas Lake", "Chá Porto Formoso"). DUPLICATED in
+  // admin.html — keep both copies in sync if this list changes.
+  const _STOP_NAME_EMOJI_RULES = [
+    [["chá", "tea plantation", "tea estate", "tea garden", "tea factory", "tea house", "tea room"], "🍵"],
+    [["lake", "lagoon", "lagoa", "reservoir", "tarn"], "🏞️"],
+    [["hiking", "trailhead", "nature trail"], "🥾"],
+  ];
   function stopTypeEmoji(stop) {
-    const t = ((stop && stop.place_type) || "").toLowerCase();
+    const type = ((stop && stop.place_type) || "").toLowerCase();
     for (const [keywords, emoji] of _STOP_EMOJI_RULES) {
-      if (keywords.some((kw) => t.includes(kw))) return emoji;
+      if (keywords.some((kw) => type.includes(kw))) return emoji;
+    }
+    const name = ((stop && stop.name) || "").toLowerCase();
+    for (const [keywords, emoji] of _STOP_NAME_EMOJI_RULES) {
+      if (keywords.some((kw) => name.includes(kw))) return emoji;
     }
     if (!stop) return "📍";
     if (stop.category === "hotel") return "🏨";
@@ -2547,6 +2569,25 @@
     if (stop.category === "food") return "🍽️";
     if (stop.category === "sight") return "🏛️";
     return "📍";
+  }
+
+  // Dec 30 2026 (Gerry: "2-3 съвета на спирка, не само един") —
+  // `stop.tips` (list) is the new, preferred field; `stop.tip` (singular)
+  // is what every route saved before this existed still has. Effective
+  // tips to show = `tips` if it has anything, else `tip` wrapped as a
+  // one-item list, else none — so an old route with one tip renders
+  // exactly as before. DUPLICATED in admin.html's _renderStopTipsList —
+  // keep the same fallback rule in both places.
+  function stopTipsEffective(stop) {
+    if (stop && stop.tips && stop.tips.length) return stop.tips.filter(Boolean);
+    if (stop && stop.tip) return [stop.tip];
+    return [];
+  }
+  function renderStopTipsHtml(stop, marginClass) {
+    const tips = stopTipsEffective(stop);
+    if (!tips.length) return '';
+    const lines = tips.map((t) => `<div>💡 ${t}</div>`).join('');
+    return `<div class="text-xs text-[#8B5CF6] ${marginClass} space-y-1">${lines}</div>`;
   }
 
   // Picks a themed emoji for one Tips & Tricks tip based on its content —
@@ -3060,6 +3101,18 @@
     });
   }
   const BACKEND_URL = "https://getway-production.up.railway.app";
+  // Dec 30 2026 (Gerry, live bug: Share gave a getway-theta.vercel.app
+  // link) — this site is reachable from more than one domain (the
+  // canonical https://www.gogetway.com, and Vercel's own
+  // getway-theta.vercel.app), and every link a visitor is given to keep
+  // or share must always point at the canonical one, regardless of which
+  // domain they happen to be on. Matches middleware.js's own
+  // `canonicalUrl` constant (used for the og:url social-preview tag) —
+  // keep both in sync if this domain ever changes.
+  const CANONICAL_SITE_ORIGIN = "https://www.gogetway.com";
+  function canonicalPageUrl() {
+    return CANONICAL_SITE_ORIGIN + location.pathname + location.search + location.hash;
+  }
   // ── Rankings: Most visited destinations worldwide (real data) ────────
   // Sourced from Euromonitor International's Top 100 City Destinations
   // Index 2025 (press release, Dec 2025): Paris/Madrid/Tokyo/Rome/Milan
@@ -4134,7 +4187,7 @@
             ${stop.transfer_note ? `<div class="inline-flex items-center gap-1 text-[11px] text-gray-500 bg-gray-50 rounded-full px-2.5 py-1"><i data-lucide="navigation" class="w-3 h-3"></i>${escapeHtml(stop.transfer_note)}</div>` : ''}
             ${renderNextStopDistanceHtml(stop)}
           </div>
-          ${stop.tip ? `<div class="text-xs text-[#8B5CF6] mb-3">💡 ${stop.tip}</div>` : ''}
+          ${renderStopTipsHtml(stop, 'mb-3')}
           ${bookingBlock}
         </div>
       </div>`;
@@ -4172,7 +4225,7 @@
           ${stop.transfer_note ? `<span class="inline-flex items-center gap-1 text-[11px] text-gray-500 bg-gray-50 rounded-full px-2.5 py-1"><i data-lucide="navigation" class="w-3 h-3"></i>${escapeHtml(stop.transfer_note)}</span>` : ''}
           ${renderNextStopDistanceHtml(stop)}
         </div>
-        ${stop.tip ? `<div class="text-xs text-[#8B5CF6] mt-1.5">💡 ${stop.tip}</div>` : ''}
+        ${renderStopTipsHtml(stop, 'mt-1.5')}
         ${stop.category === 'food' ? (stop.is_sit_down_restaurant === false
           /* Oct 23 sprint item 11: a market/food hall/food stand has no
              table to reserve — "Reserve a table" offered one anyway
@@ -4597,7 +4650,7 @@
         // without ever needing the container's text-ellipsis fallback.
         // Both links are still fully present and clickable on desktop.
         const clipLink = sourceUrl ? ` <span class="hidden md:inline">· <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">watch clip ↗</a></span>` : '';
-        const reportLink = ` <span class="hidden md:inline"><a href="mailto:getway.smart@gmail.com?subject=Removal request&body=Route: ${encodeURIComponent(window.location.href)}" class="text-white/35 hover:text-white/70 text-[10px] no-underline ml-1.5">report</a></span>`;
+        const reportLink = ` <span class="hidden md:inline"><a href="mailto:getway.smart@gmail.com?subject=Removal request&body=Route: ${encodeURIComponent(canonicalPageUrl())}" class="text-white/35 hover:text-white/70 text-[10px] no-underline ml-1.5">report</a></span>`;
         const handleLink = `<a href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener" class="underline underline-offset-2 hover:text-white">${escapeHtml(handle)}</a>`;
         // Gerry, Dec 2026 follow-up (consent requirement): "Map guide by
         // @handle" reads as if the creator made this page themselves —
@@ -6145,7 +6198,7 @@
       document.body.appendChild(el);
       el.addEventListener('click', function (e) {
         if (e.target && e.target.id === 'trip-saved-toast-copy') {
-          copyTextToClipboard(el.dataset.url || location.href).then(() => {
+          copyTextToClipboard(el.dataset.url || canonicalPageUrl()).then(() => {
             e.target.textContent = 'Copied!';
             setTimeout(() => { e.target.textContent = 'Copy link'; }, 2000);
           });
@@ -6194,7 +6247,7 @@
     const shareData = {
       title: 'GetWay' + (destName ? ' — ' + destName : ''),
       text: destName ? `Check out this ${destName} route I made with GetWay:` : 'Check out this route I made with GetWay:',
-      url: location.href,
+      url: canonicalPageUrl(),
     };
     // Dec 2026 fix (Gerry): gate on actual device type, not just whether
     // navigator.share exists — see isMobileDevice's own comment for why.
@@ -6207,7 +6260,7 @@
         // failure, nothing to fall back to or warn about.
       });
     } else {
-      copyTextToClipboard(location.href).then(showLinkCopiedToast);
+      copyTextToClipboard(canonicalPageUrl()).then(showLinkCopiedToast);
     }
   }
   async function saveBuiltTrip() {
@@ -6267,7 +6320,7 @@
       // "Copy link" tap target — a fresh click here is required for
       // clipboard writes to reliably work on iOS Safari, so this can't just
       // auto-copy right after the awaited fetch above.
-      showSavedTripToast(location.href);
+      showSavedTripToast(canonicalPageUrl());
     } catch (err) {
       showTripErrorModal();
     } finally {

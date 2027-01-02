@@ -22,7 +22,15 @@ class Stop(BaseModel):
     name: str
     category: str        # hotel | sight | food | activity | beach | village
     description: str
-    tip: str = ""
+    tip: str = ""  # legacy single-tip field — kept for backward compatibility
+                    # with every itinerary saved before Dec 30 2026 (see
+                    # `tips` below). Never written to by new admin edits;
+                    # still read as a fallback when `tips` is empty.
+    tips: list[str] = []  # Dec 30 2026 (Gerry: "2-3 съвета на спирка, не
+                    # само един") — the admin editor's "+ Add tip" list.
+                    # Effective tips for display = `tips` if non-empty,
+                    # else `[tip]` if `tip` is set, else none — see
+                    # index.html/admin.html's stopTipsEffective().
     photo_url: str = "" # Google Places photo or empty string
     photo_is_fallback: bool = False  # True when photo_url came from the
                                        # generic category search (e.g. "city
